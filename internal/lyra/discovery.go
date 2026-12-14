@@ -137,6 +137,9 @@ type discoveredDevice struct {
 	Host       string
 	Port       int
 	IPs        []net.IP
+	// cached is true when the device came from the endpoint cache instead of
+	// a live mDNS answer.
+	cached bool
 }
 
 func (d discoveredDevice) displayAddress() string {
@@ -258,7 +261,7 @@ func (c *Client) browseOnce(parent context.Context, timeout time.Duration) {
 				return
 			}
 			if device, ok := advertisementFromEntry(entry); ok {
-				c.handleDiscovered(device)
+				c.noteMDNSDevice(device)
 			}
 		case <-ctx.Done():
 			return

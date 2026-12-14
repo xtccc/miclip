@@ -95,4 +95,8 @@ type Options struct {
 	DebugFrames bool
 	// ReceiveDir receives files shared by the phone. Defaults to ~/Downloads.
 	ReceiveDir string
+	// EndpointCachePath is the JSON file that remembers the last LAN
+	// endpoints between runs so startup can retry them before mDNS answers.
+	// Empty disables the cache.
+	EndpointCachePath string
 }

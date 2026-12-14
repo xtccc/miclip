@@ -24,7 +24,8 @@ var ErrNotFound = errors.New("记录不存在")
 // Options configures a Controller. Zero values give the real implementations:
 // the bbolt store, the platform clipboard and lyra.
 type Options struct {
-	// Dir holds credentials.json and the history database. Required.
+	// Dir holds credentials.json, the history database and the LAN endpoint
+	// cache. Required.
 	Dir string
 	// RustDir is the mi-clip data directory ImportRust reads. Defaults to
 	// $XDG_DATA_HOME/mi-clip, or ~/.local/share/mi-clip.
@@ -678,6 +679,10 @@ func (c *Controller) runSync(ctx context.Context, creds *lyra.Credentials, gen i
 		if ctx.Err() != nil {
 			return
 		}
+		cachePath := ""
+		if c.opts.Dir != "" {
+			cachePath = lyra.EndpointCachePath(c.opts.Dir)
+		}
 		client := c.opts.NewSync(lyra.Options{
 			Credentials: creds,
 			OnText: func(text string) {
@@ -686,10 +691,11 @@ func (c *Controller) runSync(ctx context.Context, creds *lyra.Credentials, gen i
 			OnFiles: func(paths []string) {
 				c.enqueuePhone(phoneEvent{gen: gen, kind: phoneFiles, files: append([]string(nil), paths...)})
 			},
-			OnStatus:    func(st lyra.Status) { c.onStatus(gen, st) },
-			Logf:        c.opts.Logf,
-			DebugFrames: os.Getenv("MICLIP_DEBUG_FRAMES") != "",
-			ReceiveDir:  c.opts.ReceiveDir,
+			OnStatus:          func(st lyra.Status) { c.onStatus(gen, st) },
+			Logf:              c.opts.Logf,
+			DebugFrames:       os.Getenv("MICLIP_DEBUG_FRAMES") != "",
+			ReceiveDir:        c.opts.ReceiveDir,
+			EndpointCachePath: cachePath,
 		})
 		c.mu.Lock()
 		if c.syncGen != gen || ctx.Err() != nil {
