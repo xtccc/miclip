@@ -748,7 +748,10 @@ func waitForSharePhase(t *testing.T, events <-chan ShareEvent, phone *fakePhone,
 			t.Fatalf("fake phone error: %v\nlogs:\n%s\nevents: %+v", err, logs.String(), seen)
 		case err := <-senderDone:
 			senderDone = nil
-			if err != nil {
+			// When the receiver rejects a malformed transfer it closes the
+			// TCP socket; the sender's in-flight write may legitimately fail
+			// with ECONNRESET/EPIPE. The ShareFailed event is the assertion.
+			if err != nil && want != ShareFailed {
 				t.Fatalf("share sender failed: %v\nlogs:\n%s\nevents: %+v", err, logs.String(), seen)
 			}
 		case <-deadline:
