@@ -30,7 +30,8 @@ Windows 10 (bridged VM, connected to two Xiaomi devices):
 - Native Mi Share (`miLyraShare` / `miLyraShareTransfer`) file sharing both
   ways: pick this PC in the phone's share sheet to save into `~/Downloads`;
   use the tray menu "发送文件到手机…" to send files after confirming the
-  notification on the phone (verified on a real device).
+  notification on the phone; the share sheet and receive notification use
+  this machine's host name (verified on a real device).
 - Sensitive clipboard filtering: content marked with
   `x-kde-passwordManagerHint` is neither stored nor synced.
 - Cached LAN endpoints (`last-endpoints.json`) are reused at startup so a
