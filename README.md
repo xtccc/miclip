@@ -27,6 +27,10 @@ Windows 10 (bridged VM, connected to two Xiaomi devices):
   dimensions, and can be written back to the system clipboard.
 - Copy files or images on the PC and paste them in compatible phone apps
   (lazy offer plus SDK file channel, verified on a real device).
+- Native Mi Share (`miLyraShare` / `miLyraShareTransfer`) file sharing both
+  ways: pick this PC in the phone's share sheet to save into `~/Downloads`;
+  use the tray menu "发送文件到手机…" to send files after confirming the
+  notification on the phone (verified on a real device).
 - Sensitive clipboard filtering: content marked with
   `x-kde-passwordManagerHint` is neither stored nor synced.
 - Cached LAN endpoints (`last-endpoints.json`) are reused at startup so a
@@ -104,8 +108,6 @@ The protocol notes live in [docs/protocol.md](docs/protocol.md).
   limit); other formats are not converted. Images are not supported on Windows.
 - Sensitive clipboard filtering relies on the X11 `TARGETS` atom
   `x-kde-passwordManagerHint`; it is inactive on pure Wayland without `DISPLAY`.
-- Native Mi Share file sharing (both directions) is still being validated and
-  is not part of this release.
 - The phone must be unlocked and the Xiaomi account must match for the first
   discovery.
 - This is an interoperability project, not an official Xiaomi client. HyperOS
