@@ -828,7 +828,7 @@ func isEmptyContent(c clip.Content) bool {
 	case clip.KindFiles:
 		return len(c.Files) == 0
 	case clip.KindImage:
-		return len(c.PNG) == 0
+		return !clip.IsPNG(c.PNG)
 	}
 	return true
 }

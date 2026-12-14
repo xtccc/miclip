@@ -1,7 +1,25 @@
 // Package clip watches and writes the system clipboard for the Go client.
 package clip
 
-import "context"
+import (
+	"bytes"
+	"context"
+)
+
+const maxImageBytes = 32 << 20
+
+var pngSignature = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+
+// IsPNG reports whether data is a non-empty PNG within the clipboard image
+// limit. The signature check is deliberately cheap: the app only stores bytes
+// it did not decode itself, and a zero-length or truncated image must never
+// become a history row.
+func IsPNG(data []byte) bool {
+	if len(data) <= len(pngSignature) || len(data) > maxImageBytes {
+		return false
+	}
+	return bytes.Equal(data[:len(pngSignature)], pngSignature)
+}
 
 type Kind string
 
