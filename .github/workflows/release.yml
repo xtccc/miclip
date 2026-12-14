@@ -51,4 +51,4 @@ jobs:
             build/*/*.deb
             build/*/*.rpm
             build/*/*-setup-*.exe
-            build/*/miclip.exe
+            build/*/*.exe
