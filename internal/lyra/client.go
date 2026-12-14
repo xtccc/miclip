@@ -16,10 +16,13 @@ import (
 const (
 	handshakeTimeout = 20 * time.Second
 	sessionIdle      = 120 * time.Second
-	// A device is marked offline when neither mDNS announcements nor session
-	// packets have been seen for this long, and forgotten after a while so
-	// the device list does not grow forever.
-	deviceOnlineTTL   = 45 * time.Second
+	// A disconnected device is marked offline when neither mDNS announcements
+	// nor session packets have been seen for this long. A device with an
+	// authenticated, connected session stays online regardless of this TTL:
+	// phone mDNS answers can be sparse and the session itself decides when it
+	// is idle or broken. Devices without a running session are forgotten after
+	// deviceForgetAfter so the list does not grow forever.
+	deviceOnlineTTL   = 180 * time.Second
 	deviceForgetAfter = 10 * time.Minute
 	reconnectMin      = time.Second
 	reconnectMax      = 30 * time.Second
@@ -245,15 +248,24 @@ func (c *Client) updateSessionState(s *session, connected bool, err error) {
 		c.mu.Unlock()
 		return
 	}
+	onlineLog := ""
 	state.connected = connected
 	if connected {
-		state.online = true
 		state.lastSeen = time.Now()
+		if !state.online {
+			state.online = true
+			onlineLog = fmt.Sprintf("lyra: device %s online via session", s.id)
+		}
 		c.lastErr = ""
 	} else if err != nil {
+		// Keep the UI online flag until deviceOnlineTTL expires since
+		// lastSeen; a reconnect often succeeds well before that.
 		c.lastErr = err.Error()
 	}
 	c.mu.Unlock()
+	if onlineLog != "" {
+		c.logf("%s", onlineLog)
+	}
 	c.emitStatus()
 }
 
@@ -273,10 +285,16 @@ func (c *Client) handleDiscovered(device discoveredDevice) {
 		c.devices[device.ID] = state
 		changed = true
 	}
+	debugLog := ""
+	if c.opts.DebugFrames {
+		debugLog = fmt.Sprintf("lyra: mDNS %s at %s", device.ID, device.displayAddress())
+	}
 	state.lastSeen = time.Now()
+	onlineLog := ""
 	if !state.online {
 		state.online = true
 		changed = true
+		onlineLog = fmt.Sprintf("lyra: device %s online via mDNS", device.ID)
 	}
 	name := device.Model
 	if name == "" {
@@ -308,6 +326,12 @@ func (c *Client) handleDiscovered(device discoveredDevice) {
 	sess := state.session
 	c.mu.Unlock()
 
+	if debugLog != "" {
+		c.logf("%s", debugLog)
+	}
+	if onlineLog != "" {
+		c.logf("%s", onlineLog)
+	}
 	if startSess != nil {
 		c.wg.Add(1)
 		go func() {
@@ -327,21 +351,97 @@ func (c *Client) touchDevice(id string) {
 	c.mu.Lock()
 	state := c.devices[id]
 	changed := false
+	onlineLog := ""
 	if state != nil {
 		state.lastSeen = time.Now()
 		if !state.online {
 			state.online = true
 			changed = true
+			onlineLog = fmt.Sprintf("lyra: device %s online via session", id)
 		}
 	}
 	c.mu.Unlock()
+	if onlineLog != "" {
+		c.logf("%s", onlineLog)
+	}
 	if changed {
 		c.emitStatus()
 	}
 }
 
-// expireDevices marks devices offline when neither mDNS nor session traffic
-// arrives for deviceOnlineTTL, and forgets them after deviceForgetAfter.
+// isDeviceOnline reports whether a device should be shown online at now.
+// A connected device has an authenticated session and stays online even when
+// mDNS is sparse or no packets arrive; the session's own idle handling owns
+// its lifecycle. A disconnected device stays online until deviceOnlineTTL has
+// passed since the last mDNS answer or session frame.
+func isDeviceOnline(connected bool, lastSeen, now time.Time, ttl time.Duration) bool {
+	if connected {
+		return true
+	}
+	if lastSeen.IsZero() {
+		return false
+	}
+	return now.Sub(lastSeen) <= ttl
+}
+
+// deviceExpiry is the action the background sweep takes for one device.
+type deviceExpiry struct {
+	markOffline bool
+	forget      bool
+}
+
+// evaluateDeviceExpiry decides UI presence for one device at now. It is pure
+// so tests can drive it with an injected clock.
+func evaluateDeviceExpiry(state *deviceState, now time.Time, ttl, forgetAfter time.Duration) deviceExpiry {
+	if state == nil {
+		return deviceExpiry{}
+	}
+	var action deviceExpiry
+	if state.online && !isDeviceOnline(state.connected, state.lastSeen, now, ttl) {
+		action.markOffline = true
+	}
+	// Never forget a device whose session goroutine may still be running or
+	// reconnecting: dropping its state would orphan the session and let the
+	// next mDNS answer start a duplicate one.
+	if state.session == nil && !state.connected && !state.online && !action.markOffline &&
+		(now.Sub(state.lastSeen) > forgetAfter) {
+		action.forget = true
+	}
+	return action
+}
+
+// sweepDevices applies one expiry pass at now. It only changes the UI online
+// flag; it never cancels a session or clears state.session. Session lifetime
+// belongs to session.run. Logs are emitted only on real state transitions.
+func (c *Client) sweepDevices(now time.Time) bool {
+	changed := false
+	var offlineLogs []string
+	c.mu.Lock()
+	for id, state := range c.devices {
+		action := evaluateDeviceExpiry(state, now, deviceOnlineTTL, deviceForgetAfter)
+		if action.markOffline {
+			age := now.Sub(state.lastSeen).Round(time.Second)
+			offlineLogs = append(offlineLogs, fmt.Sprintf("lyra: device %s offline via expire after %s without mDNS/session traffic", id, age))
+			state.online = false
+			changed = true
+		}
+		if action.forget {
+			delete(c.devices, id)
+			changed = true
+		}
+	}
+	c.mu.Unlock()
+	for _, line := range offlineLogs {
+		c.logf("%s", line)
+	}
+	if changed {
+		c.emitStatus()
+	}
+	return changed
+}
+
+// expireDevices runs the periodic presence sweep. It only toggles the UI
+// online flag; authenticated sessions are left alone.
 func (c *Client) expireDevices(ctx context.Context) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
@@ -351,29 +451,7 @@ func (c *Client) expireDevices(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
-		now := time.Now()
-		changed := false
-		c.mu.Lock()
-		for id, state := range c.devices {
-			if state.online && now.Sub(state.lastSeen) > deviceOnlineTTL {
-				state.online = false
-				state.connected = false
-				if state.cancel != nil {
-					state.cancel()
-					state.cancel = nil
-				}
-				state.session = nil
-				changed = true
-			}
-			if !state.online && now.Sub(state.lastSeen) > deviceForgetAfter {
-				delete(c.devices, id)
-				changed = true
-			}
-		}
-		c.mu.Unlock()
-		if changed {
-			c.emitStatus()
-		}
+		c.sweepDevices(time.Now())
 	}
 }
 
