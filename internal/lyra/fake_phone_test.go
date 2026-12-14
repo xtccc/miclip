@@ -29,6 +29,7 @@ const (
 	fakePhoneFile
 	fakePhoneSupersede
 	fakePhoneRetry
+	fakePhoneServeFiles
 )
 
 type fakeMainDatagram struct {
@@ -51,10 +52,12 @@ type fakePhone struct {
 	phoneCert   *x509.Certificate
 	phoneKey    *ecdsa.PrivateKey
 
-	mainIn  chan fakeMainDatagram
-	mediaIn chan fakeMediaDatagram
-	errCh   chan error
-	done    chan struct{}
+	mainIn    chan fakeMainDatagram
+	mediaIn   chan fakeMediaDatagram
+	fileUDPIn chan []byte
+	file      *fakeFilePhoneState
+	errCh     chan error
+	done      chan struct{}
 
 	clientAddr *net.UDPAddr
 	tr         *transport
@@ -152,11 +155,15 @@ func newFakePhone(t *testing.T, mode fakePhoneMode) *fakePhone {
 		phoneKey:    phoneKey,
 		mainIn:      make(chan fakeMainDatagram, 64),
 		mediaIn:     make(chan fakeMediaDatagram, 64),
+		fileUDPIn:   make(chan []byte, 64),
 		errCh:       make(chan error, 4),
 		done:        make(chan struct{}),
 		phoneLocal:  0x92,
 		mediaSdkID:  0x22334455,
 		targetText:  "小米笔记富文本纯文本内容",
+	}
+	if mode == fakePhoneServeFiles {
+		phone.file = newFakeFilePhoneState(phone)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	return phone
@@ -235,6 +242,9 @@ func (f *fakePhone) run(ctx context.Context) {
 			if f.mediaSock != nil {
 				_ = f.mediaSock.Close()
 			}
+			if f.file != nil {
+				f.file.close()
+			}
 			return
 		case datagram := <-f.mainIn:
 			tr := f.ensureTransport(datagram.addr)
@@ -255,7 +265,24 @@ func (f *fakePhone) run(ctx context.Context) {
 				f.fail(err)
 				return
 			}
+		case data := <-f.fileUDPIn:
+			if f.file != nil {
+				if err := f.handleFileUDP(data); err != nil {
+					f.fail(err)
+					return
+				}
+			}
 		case <-ticker.C:
+			if f.file != nil {
+				if err := f.pumpFileKCP(true); err != nil {
+					f.fail(err)
+					return
+				}
+				if err := f.file.step(); err != nil {
+					f.fail(err)
+					return
+				}
+			}
 			if f.tr != nil {
 				if err := f.tr.flush(); err != nil {
 					f.fail(err)
@@ -423,6 +450,10 @@ func (f *fakePhone) handleLogical(body []byte) error {
 	if err != nil {
 		return err
 	}
+	if f.mode == fakePhoneServeFiles && env.full != f.connectionNonce {
+		f.newLogicalCount++
+		return f.handleFileLogical(env)
+	}
 	if f.channelFull != 0 && env.full == f.channelFull {
 		f.newLogicalCount++
 		return f.handleClipboardLogical(env)
@@ -498,7 +529,7 @@ func (f *fakePhone) handleMainLogical(env logicalEnvelope) error {
 			return err
 		}
 		f.mainServiceSent = true
-		if !f.metadataSent {
+		if !f.metadataSent && f.mode != fakePhoneServeFiles {
 			f.metadataSent = true
 			payload, err := f.metadataPayload()
 			if err != nil {
@@ -738,6 +769,15 @@ func (f *fakePhone) handleChannelClientFinished(authEnvelope authEnvelope) error
 
 func (f *fakePhone) handleMainData(body []byte) error {
 	if len(body) < 2 {
+		return nil
+	}
+	if f.mode == fakePhoneServeFiles {
+		if body[0] == 1 {
+			return f.handleMainNetworking(body)
+		}
+		if body[0] == f.phoneLocal {
+			return f.handleFilePortResponse(body)
+		}
 		return nil
 	}
 	if body[0] == 1 {

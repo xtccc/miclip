@@ -51,11 +51,14 @@ func (c *testClip) writes() []clip.Content {
 }
 
 type testSync struct {
-	opts    lyra.Options
-	started chan struct{}
-	once    sync.Once
-	mu      sync.Mutex
-	sent    []string
+	opts     lyra.Options
+	started  chan struct{}
+	once     sync.Once
+	mu       sync.Mutex
+	sent     []string
+	files    [][]string
+	images   [][]byte
+	offerErr error
 }
 
 func newTestSync(opts lyra.Options) *testSync {
@@ -82,10 +85,50 @@ func (s *testSync) SendText(ctx context.Context, text string) error {
 
 func (s *testSync) Devices() []lyra.Device { return nil }
 
+func (s *testSync) OfferClipboardFiles(ctx context.Context, paths []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.offerErr != nil {
+		return s.offerErr
+	}
+	s.files = append(s.files, append([]string(nil), paths...))
+	return nil
+}
+
+func (s *testSync) OfferClipboardImage(ctx context.Context, png []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.offerErr != nil {
+		return s.offerErr
+	}
+	s.images = append(s.images, append([]byte(nil), png...))
+	return nil
+}
+
 func (s *testSync) sentTexts() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]string(nil), s.sent...)
+}
+
+func (s *testSync) offeredFiles() [][]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([][]string, len(s.files))
+	for i := range s.files {
+		out[i] = append([]string(nil), s.files[i]...)
+	}
+	return out
+}
+
+func (s *testSync) offeredImages() [][]byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([][]byte, len(s.images))
+	for i := range s.images {
+		out[i] = append([]byte(nil), s.images[i]...)
+	}
+	return out
 }
 
 func failImport(string) (*lyra.Credentials, error) {
@@ -388,5 +431,180 @@ func TestControllerPassesEndpointCachePathToSync(t *testing.T) {
 	}
 	if opts.EndpointCachePath != lyra.EndpointCachePath(dir) {
 		t.Fatalf("EndpointCachePath = %q, want lyra.EndpointCachePath(%q)", opts.EndpointCachePath, dir)
+	}
+}
+
+func TestControllerOffersLocalFilesAndImages(t *testing.T) {
+	var syncMu sync.Mutex
+	var made *testSync
+	cl := newTestClip()
+	c, _ := startController(t, Options{
+		Clip: cl,
+		Login: func(ctx context.Context, dir string, onQR func(string, []byte)) (*lyra.Credentials, error) {
+			return testCredentials(), nil
+		},
+		NewSync: func(opts lyra.Options) Sync {
+			s := newTestSync(opts)
+			syncMu.Lock()
+			made = s
+			syncMu.Unlock()
+			return s
+		},
+	})
+	if _, err := c.Login(context.Background(), func(string, []byte) {}); err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	waitFor(t, "sync client", func() bool {
+		syncMu.Lock()
+		defer syncMu.Unlock()
+		return made != nil
+	})
+	syncMu.Lock()
+	s := made
+	syncMu.Unlock()
+	waitFor(t, "connected device", func() bool { return len(c.Status().Devices) == 1 })
+
+	dir := t.TempDir()
+	first := filepath.Join(dir, "a.pdf")
+	second := filepath.Join(dir, "b.txt")
+	if err := os.WriteFile(first, []byte("pdf"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(second, []byte("txt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cl.ch <- clip.Content{Kind: clip.KindFiles, Files: []string{first, second}}
+	waitFor(t, "file offer", func() bool { return len(s.offeredFiles()) == 1 })
+	files := s.offeredFiles()[0]
+	if len(files) != 2 || files[0] != first || files[1] != second {
+		t.Fatalf("offered files = %v", files)
+	}
+	waitFor(t, "file history entry", func() bool { return len(c.Entries("")) == 1 })
+	if entry := c.Entries("")[0]; entry.Kind != store.KindFiles || len(entry.Files) != 2 {
+		t.Fatalf("file entry = %+v", entry)
+	}
+
+	png := append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, []byte("image-body")...)
+	cl.ch <- clip.Content{Kind: clip.KindImage, PNG: png}
+	waitFor(t, "image offer", func() bool { return len(s.offeredImages()) == 1 })
+	if got := s.offeredImages()[0]; string(got) != string(png) {
+		t.Fatalf("offered image differs: %d bytes", len(got))
+	}
+	waitFor(t, "image history entry", func() bool { return len(c.Entries("")) == 2 })
+
+	// Text still follows the old inline SendText path and never offers a file.
+	cl.ch <- clip.Content{Kind: clip.KindText, Text: "仍然走文本"}
+	waitFor(t, "SendText", func() bool { return len(s.sentTexts()) == 1 })
+	if len(s.offeredFiles()) != 1 || len(s.offeredImages()) != 1 {
+		t.Fatalf("text content published a file/image offer")
+	}
+}
+
+func TestControllerDoesNotEchoPhoneContentBackAsOffer(t *testing.T) {
+	var syncMu sync.Mutex
+	var made *testSync
+	cl := newTestClip()
+	c, _ := startController(t, Options{
+		Clip: cl,
+		Login: func(ctx context.Context, dir string, onQR func(string, []byte)) (*lyra.Credentials, error) {
+			return testCredentials(), nil
+		},
+		NewSync: func(opts lyra.Options) Sync {
+			s := newTestSync(opts)
+			syncMu.Lock()
+			made = s
+			syncMu.Unlock()
+			return s
+		},
+	})
+	if _, err := c.Login(context.Background(), func(string, []byte) {}); err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	waitFor(t, "sync client", func() bool {
+		syncMu.Lock()
+		defer syncMu.Unlock()
+		return made != nil
+	})
+	syncMu.Lock()
+	s := made
+	syncMu.Unlock()
+	waitFor(t, "connected device", func() bool { return len(c.Status().Devices) == 1 })
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "from-phone.bin")
+	if err := os.WriteFile(path, []byte("phone"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The phone sends a file clipboard; the controller writes it locally and
+	// records it as a phone row.
+	opts := s.opts
+	if opts.OnFiles == nil {
+		t.Fatal("OnFiles callback missing")
+	}
+	opts.OnFiles([]string{path})
+	waitFor(t, "phone file entry", func() bool {
+		entries := c.Entries("")
+		return len(entries) == 1 && entries[0].Source == "phone"
+	})
+	waitFor(t, "clipboard write", func() bool { return len(cl.writes()) >= 1 })
+	if len(s.offeredFiles()) != 0 {
+		t.Fatalf("phone-origin file was offered back: %v", s.offeredFiles())
+	}
+	// Simulate the local watcher reporting the same phone-written content.
+	cl.ch <- clip.Content{Kind: clip.KindFiles, Files: []string{path}}
+	time.Sleep(100 * time.Millisecond)
+	if len(s.offeredFiles()) != 0 {
+		t.Fatalf("phone loopback emitted an offer: %v", s.offeredFiles())
+	}
+	if len(c.Entries("")) != 1 {
+		t.Fatalf("phone loopback added a duplicate history row")
+	}
+
+	// A genuine local copy after that is offered again.
+	other := filepath.Join(dir, "local.bin")
+	if err := os.WriteFile(other, []byte("local"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cl.ch <- clip.Content{Kind: clip.KindFiles, Files: []string{other}}
+	waitFor(t, "local file offer", func() bool { return len(s.offeredFiles()) == 1 })
+	if got := s.offeredFiles()[0]; len(got) != 1 || got[0] != other {
+		t.Fatalf("offered = %v", got)
+	}
+}
+
+func TestControllerPausedSkipsOffers(t *testing.T) {
+	var syncMu sync.Mutex
+	var made *testSync
+	cl := newTestClip()
+	c, _ := startController(t, Options{
+		Clip: cl,
+		Login: func(ctx context.Context, dir string, onQR func(string, []byte)) (*lyra.Credentials, error) {
+			return testCredentials(), nil
+		},
+		NewSync: func(opts lyra.Options) Sync {
+			s := newTestSync(opts)
+			syncMu.Lock()
+			made = s
+			syncMu.Unlock()
+			return s
+		},
+	})
+	if _, err := c.Login(context.Background(), func(string, []byte) {}); err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	waitFor(t, "connected device", func() bool { return len(c.Status().Devices) == 1 })
+	syncMu.Lock()
+	s := made
+	syncMu.Unlock()
+	c.TogglePause()
+	path := filepath.Join(t.TempDir(), "paused.bin")
+	if err := os.WriteFile(path, []byte("paused"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cl.ch <- clip.Content{Kind: clip.KindFiles, Files: []string{path}}
+	waitFor(t, "paused history entry", func() bool { return len(c.Entries("")) == 1 })
+	time.Sleep(80 * time.Millisecond)
+	if len(s.offeredFiles()) != 0 {
+		t.Fatalf("paused controller offered files: %v", s.offeredFiles())
 	}
 }

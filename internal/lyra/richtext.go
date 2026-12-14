@@ -61,7 +61,7 @@ func (s *session) hasActiveFetch() bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.fetch != nil
+	return s.fetch != nil || s.inbound != nil
 }
 
 func (s *session) clearFetch(job *richFetchJob) {
@@ -111,32 +111,51 @@ func (s *session) routeFetchFrame(kind byte, body []byte) bool {
 	}
 	s.mu.Lock()
 	job := s.fetch
+	inbound := s.inbound
 	s.mu.Unlock()
-	if job == nil {
+	if job == nil && inbound == nil {
 		return false
 	}
-	matched := false
+	copyBody := func() []byte { return append([]byte(nil), body...) }
 	switch kind {
 	case 0x11:
-		if full, ok := logicalFullFromFrameBody(body); ok && full == job.full {
-			matched = true
+		// Inbound phone-opened clipboard file channels are matched first by
+		// their full/nonce and channel endpoints; outbound rich fetch jobs
+		// match their own randomly allocated full.
+		if inbound != nil && inbound.matchesLogical(body) {
+			inbound.deliver(fetchMessage{kind: kind, body: copyBody()})
+			return true
+		}
+		if job != nil {
+			if full, ok := logicalFullFromFrameBody(body); ok && full == job.full {
+				select {
+				case job.in <- fetchMessage{kind: kind, body: copyBody()}:
+				default:
+				}
+				return true
+			}
 		}
 	case 0x29:
-		// Legacy main-connection networking uses destination slot 1; the new
-		// clipboard logical channel is allocated from slot 2 onward.
-		if body[0] != 1 {
-			matched = true
+		if len(body) < 2 {
+			return false
+		}
+		// Legacy main-connection networking uses destination slot 1.
+		if body[0] == 1 {
+			return false
+		}
+		if inbound != nil && body[0] == inbound.local {
+			inbound.deliver(fetchMessage{kind: kind, body: copyBody()})
+			return true
+		}
+		if job != nil {
+			select {
+			case job.in <- fetchMessage{kind: kind, body: copyBody()}:
+			default:
+			}
+			return true
 		}
 	}
-	if !matched {
-		return false
-	}
-	copyBody := append([]byte(nil), body...)
-	select {
-	case job.in <- fetchMessage{kind: kind, body: copyBody}:
-	default:
-	}
-	return true
+	return false
 }
 
 func (s *session) sendAux(ctx context.Context, frame []byte) error {
@@ -151,6 +170,36 @@ func (s *session) sendAux(ctx context.Context, frame []byte) error {
 	default:
 		return errors.New("lyra: clipboard send queue is full")
 	}
+}
+
+// allocateLocalLocked picks the next free logical channel local id for this
+// main connection, avoiding ids in use by an active outbound rich fetch or an
+// inbound phone-opened clipboard file service.
+func (s *session) allocateLocalLocked() uint8 {
+	if s.nextLocal < 2 || s.nextLocal > 127 {
+		s.nextLocal = 2
+	}
+	for i := 0; i < 126; i++ {
+		candidate := s.nextLocal
+		s.nextLocal++
+		if s.nextLocal > 127 {
+			s.nextLocal = 2
+		}
+		if s.fetch != nil && s.fetch.local == candidate {
+			continue
+		}
+		if s.inbound != nil && s.inbound.local == candidate {
+			continue
+		}
+		return candidate
+	}
+	return 2
+}
+
+func (s *session) allocateLocal() uint8 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.allocateLocalLocked()
 }
 
 // startRichFetch launches one fetch job. The caller must have stopped any
@@ -171,14 +220,7 @@ func (s *session) startRichFetch(parent context.Context, h *handshake, conn *net
 		}
 	}
 	s.mu.Lock()
-	if s.nextLocal < 2 || s.nextLocal > 127 {
-		s.nextLocal = 2
-	}
-	local := s.nextLocal
-	s.nextLocal++
-	if s.nextLocal > 127 {
-		s.nextLocal = 2
-	}
+	local := s.allocateLocalLocked()
 	jobCtx, cancel := context.WithCancel(parent)
 	peerType := h.peerType
 	if peerType == 0 {

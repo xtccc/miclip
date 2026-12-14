@@ -184,6 +184,8 @@ type handshake struct {
 	sessionKey    []byte
 	authenticated bool
 	networkReady  bool
+
+	peerCert *x509.Certificate
 }
 
 func newHandshake(creds *credentials) (*handshake, error) {
@@ -353,9 +355,11 @@ func (h *handshake) clientFinished(logical, notify []byte) ([]byte, error) {
 	if err != nil {
 		return nil, errors.New("lyra: peer credential authentication failed")
 	}
-	if _, err := verifyPeerCredential(credential, h.creds.accountCert, h.creds.uid, h.peerType, suites.public, h.clientPublic, time.Now()); err != nil {
+	peerCert, err := verifyPeerCredential(credential, h.creds.accountCert, h.creds.uid, h.peerType, suites.public, h.clientPublic, time.Now())
+	if err != nil {
 		return nil, err
 	}
+	h.peerCert = peerCert
 
 	signed := append(append([]byte{}, h.clientPublic...), suites.public...)
 	digest := sha256.Sum256(signed)
@@ -602,6 +606,8 @@ type handshakeEvent struct {
 	unsupported       bool
 	unsupportedDetail string
 	fetch             *clipboardAdvertisement
+	inboundFile       *inboundFileRequest
+	inboundFileIssue  string
 }
 
 func applyClipboardDelivery(event *handshakeEvent, delivery clipboardDelivery) {
@@ -671,6 +677,19 @@ func (h *handshake) handleLogical(body []byte, out *[][]byte, event *handshakeEv
 	logical, ok := bytesField(physical, 1)
 	if !ok {
 		return nil
+	}
+
+	// The phone opens a server-side universalClipboard file channel with a
+	// plaintext LogicalSync whose encrypted credential proves its identity.
+	if len(h.sessionKey) == 32 && !hasIntegerField(logical, 4, 1) {
+		req, issue := h.parseInboundFileSync(logical)
+		if issue != "" {
+			event.inboundFileIssue = issue
+		}
+		if req != nil {
+			event.inboundFile = req
+			return nil
+		}
 	}
 
 	// Server notify carries the ephemeral key, account certificate and the
@@ -903,11 +922,25 @@ func (h *handshake) networkingProbe() ([]byte, error) {
 	device = appendBytesField(device, 23, []byte(didHex))
 	device = appendIntegerField(device, 10, 5)
 
-	service, err := encodeService("universalClipboard", "com.milink.service", []byte{0})
-	if err != nil {
-		return nil, err
+	// Keep the phone-side universalClipboard service used for rich text
+	// pulls, and advertise the native file-transfer services exactly as the
+	// verified Rust client does so HyperOS opens the inbound file channel.
+	services := []struct {
+		name string
+		pkg  string
+		data []byte
+	}{
+		{"universalClipboard", "com.milink.service", []byte{0}},
+		{"miLyraShare", "com.xiaomi.hyperConnect", []byte{0, 0, 0, 0, 0, 0, 0, 1}},
+		{"miLyraShareTransfer", "com.xiaomi.hyperConnect", nil},
 	}
-	device = appendBytesField(device, 14, service)
+	for _, entry := range services {
+		service, err := encodeService(entry.name, entry.pkg, entry.data)
+		if err != nil {
+			return nil, err
+		}
+		device = appendBytesField(device, 14, service)
+	}
 
 	challenge, err := randomBytes(32)
 	if err != nil {

@@ -305,8 +305,49 @@ func (c *Controller) acceptLocal(content clip.Content) {
 		return
 	}
 	c.emit(Event{Kind: EventRefresh})
-	if content.Kind == clip.KindText && !c.Paused() {
+	if c.Paused() {
+		return
+	}
+	switch content.Kind {
+	case clip.KindText:
 		c.sendText(content.Text)
+	case clip.KindFiles, clip.KindImage:
+		// Phone feedback is never re-offered: addContent returns false for a
+		// repeat of the newest row and the clipboard backend suppresses its
+		// own writes.
+		c.offerContent(content)
+	}
+}
+
+// contentOfferer is the optional part of lyra.Client used to publish lazy
+// clipboard file/image offers. Fakes that only send text need not implement it.
+type contentOfferer interface {
+	OfferClipboardFiles(ctx context.Context, paths []string) error
+	OfferClipboardImage(ctx context.Context, png []byte) error
+}
+
+func (c *Controller) offerContent(content clip.Content) {
+	c.mu.Lock()
+	client, base := c.syncClient, c.ctx
+	c.mu.Unlock()
+	if client == nil || base == nil {
+		return
+	}
+	offerer, ok := client.(contentOfferer)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(base, 5*time.Second)
+	defer cancel()
+	var err error
+	switch content.Kind {
+	case clip.KindFiles:
+		err = offerer.OfferClipboardFiles(ctx, append([]string(nil), content.Files...))
+	case clip.KindImage:
+		err = offerer.OfferClipboardImage(ctx, append([]byte(nil), content.PNG...))
+	}
+	if err != nil {
+		c.logf("lyra: offer clipboard content failed: %v", err)
 	}
 }
 
