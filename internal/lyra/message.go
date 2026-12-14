@@ -2,6 +2,7 @@ package lyra
 
 import (
 	"errors"
+	"fmt"
 	"unicode/utf8"
 )
 
@@ -127,35 +128,53 @@ const (
 // networking payload. It separates "not a clipboard message" (none) from
 // "clipboard content we cannot represent as text" (unsupported).
 func decodeClipboardEvent(payload []byte) (string, clipboardEvent) {
+	text, kind, _ := decodeClipboardEventDetailed(payload)
+	return text, kind
+}
+
+// decodeClipboardEventDetailed is decodeClipboardEvent with a diagnostic
+// description of the rejected clipboard topic, for logs only.
+func decodeClipboardEventDetailed(payload []byte) (string, clipboardEvent, string) {
 	if len(payload) == 0 || payload[0] != 1 {
-		return "", clipboardNone
+		return "", clipboardNone, ""
 	}
 	networking := payload[1:]
 	if !containsIntegerField(networking, 1, 4) {
-		return "", clipboardNone
+		return "", clipboardNone, ""
 	}
 	message, ok := bytesField(networking, 8)
 	if !ok {
-		return "", clipboardNone
+		return "", clipboardNone, ""
 	}
 	packet, ok := bytesField(message, 1)
 	if !ok {
-		return "", clipboardNone
+		return "", clipboardNone, ""
 	}
 	topics, err := decodeTopics(packet)
 	if err != nil {
-		return "", clipboardNone
+		return "", clipboardNone, ""
 	}
 	for i := len(topics) - 1; i >= 0; i-- {
-		if topics[i].id != clipboardTopic {
+		t := topics[i]
+		if t.id != clipboardTopic {
 			continue
 		}
-		if text, ok := topics[i].shortText(); ok {
-			return text, clipboardText
+		if text, ok := t.shortText(); ok {
+			return text, clipboardText, ""
 		}
-		return "", clipboardUnsupported
+		prefix := t.extension
+		if len(prefix) > 32 {
+			prefix = prefix[:32]
+		}
+		sample := packet
+		if len(sample) > 128 {
+			sample = sample[:128]
+		}
+		reason := fmt.Sprintf("id=%d seq=%d base=%x ext=%dB utf8=%t prefix=%x packet=%x",
+			t.id, t.sequence, t.base, len(t.extension), utf8.Valid(t.extension), prefix, sample)
+		return "", clipboardUnsupported, reason
 	}
-	return "", clipboardNone
+	return "", clipboardNone, ""
 }
 
 // textPayload builds the networking module envelope for one inline UTF-8

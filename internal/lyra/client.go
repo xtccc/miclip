@@ -15,7 +15,7 @@ import (
 
 const (
 	handshakeTimeout = 20 * time.Second
-	sessionIdle      = 45 * time.Second
+	sessionIdle      = 120 * time.Second
 	// A device is marked offline when neither mDNS announcements nor session
 	// packets have been seen for this long, and forgotten after a while so
 	// the device list does not grow forever.
@@ -653,6 +653,13 @@ func (s *session) connectAndServe(ctx context.Context) error {
 			s.client.logf("lyra: ignoring malformed frame (%d bytes)", len(message))
 			continue
 		}
+		if s.client.opts.DebugFrames {
+			sample := body
+			if len(sample) > 160 {
+				sample = sample[:160]
+			}
+			s.client.logf("lyra: frame 0x%02x from %s (%d bytes) body=%x", kind, s.id, len(message), sample)
+		}
 		out, event, err := handshake.handle(kind, body)
 		if err != nil {
 			return err
@@ -671,7 +678,7 @@ func (s *session) connectAndServe(ctx context.Context) error {
 			s.deliverText(event.text)
 		}
 		if event.unsupported {
-			s.client.logf("lyra: clipboard content from %s is not inline text; ignored", s.id)
+			s.client.logf("lyra: clipboard content from %s is not inline text; ignored (%s)", s.id, event.unsupportedDetail)
 		}
 	}
 }

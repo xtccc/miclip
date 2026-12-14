@@ -90,6 +90,8 @@ type Options struct {
 	OnStatus func(Status)
 	// Logf is optional; it receives one line per connection event.
 	Logf func(format string, args ...any)
+	// DebugFrames logs every received frame body when set (diagnostics).
+	DebugFrames bool
 	// ReceiveDir receives files shared by the phone. Defaults to ~/Downloads.
 	ReceiveDir string
 }

@@ -596,10 +596,11 @@ func aesGCMOpen(key, encrypted []byte) ([]byte, error) {
 // --- message handling ---------------------------------------------------
 
 type handshakeEvent struct {
-	connected   bool
-	text        string
-	gotText     bool
-	unsupported bool
+	connected         bool
+	text              string
+	gotText           bool
+	unsupported       bool
+	unsupportedDetail string
 }
 
 // handle consumes one reassembled frame and returns frames that must be sent
@@ -618,13 +619,14 @@ func (h *handshake) handle(kind byte, body []byte) (out [][]byte, event handshak
 		}
 	case 0x29:
 		if len(h.sessionKey) == 32 {
-			text, got, unsupported, err := h.handleNetworking(body)
+			text, got, unsupported, detail, err := h.handleNetworking(body)
 			if err != nil {
 				return nil, event, err
 			}
 			event.text = text
 			event.gotText = got
 			event.unsupported = unsupported
+			event.unsupportedDetail = detail
 		}
 	}
 	// The phone probes liveness with a 0x11 heartbeat; acknowledge it with a
@@ -767,23 +769,23 @@ func logicalPacket(source, destination, nonce uint64, key, inner []byte) ([]byte
 	return encodeFrame(0x11, appendBytesField(nil, 2, appendBytesField(nil, 1, logical)))
 }
 
-func (h *handshake) handleNetworking(body []byte) (string, bool, bool, error) {
+func (h *handshake) handleNetworking(body []byte) (string, bool, bool, string, error) {
 	if len(body) < 2 {
-		return "", false, false, errors.New("lyra: truncated networking payload")
+		return "", false, false, "", errors.New("lyra: truncated networking payload")
 	}
 	if body[0] != 1 {
 		// Destination 2 belongs to the file channel; ignore it.
-		return "", false, false, nil
+		return "", false, false, "", nil
 	}
 	var plaintext []byte
 	switch body[1] {
 	case 1:
 		if len(body) < 2+28 {
-			return "", false, false, errors.New("lyra: truncated encrypted networking payload")
+			return "", false, false, "", errors.New("lyra: truncated encrypted networking payload")
 		}
 		decrypted, err := aesGCMOpen(h.sessionKey, body[2:])
 		if err != nil {
-			return "", false, false, err
+			return "", false, false, "", err
 		}
 		plaintext = decrypted
 	case 0:
@@ -792,16 +794,16 @@ func (h *handshake) handleNetworking(body []byte) (string, bool, bool, error) {
 		// well-formed clipboard topics are accepted below.
 		plaintext = body[2:]
 	default:
-		return "", false, false, fmt.Errorf("lyra: unexpected networking encryption mode %d", body[1])
+		return "", false, false, "", fmt.Errorf("lyra: unexpected networking encryption mode %d", body[1])
 	}
-	text, kind := decodeClipboardEvent(plaintext)
+	text, kind, detail := decodeClipboardEventDetailed(plaintext)
 	switch kind {
 	case clipboardText:
-		return text, true, false, nil
+		return text, true, false, "", nil
 	case clipboardUnsupported:
-		return "", false, true, nil
+		return "", false, true, detail, nil
 	default:
-		return "", false, false, nil
+		return "", false, false, "", nil
 	}
 }
 

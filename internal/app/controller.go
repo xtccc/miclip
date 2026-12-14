@@ -686,9 +686,10 @@ func (c *Controller) runSync(ctx context.Context, creds *lyra.Credentials, gen i
 			OnFiles: func(paths []string) {
 				c.enqueuePhone(phoneEvent{gen: gen, kind: phoneFiles, files: append([]string(nil), paths...)})
 			},
-			OnStatus:   func(st lyra.Status) { c.onStatus(gen, st) },
-			Logf:       c.opts.Logf,
-			ReceiveDir: c.opts.ReceiveDir,
+			OnStatus:    func(st lyra.Status) { c.onStatus(gen, st) },
+			Logf:        c.opts.Logf,
+			DebugFrames: os.Getenv("MICLIP_DEBUG_FRAMES") != "",
+			ReceiveDir:  c.opts.ReceiveDir,
 		})
 		c.mu.Lock()
 		if c.syncGen != gen || ctx.Err() != nil {
