@@ -38,15 +38,20 @@ func takeBytes(input *[]byte, length int) ([]byte, bool) {
 	return part, true
 }
 
-// decodeTopics decodes the compact topic list. Topic definitions 254/255 are
-// not supported (as in the Rust reference) and are rejected rather than
-// guessed at.
+// decodeTopics decodes the compact topic list. Topic 2 is the static
+// universalClipboard topic; 255 registers a dynamic topic name and 254 refers
+// to the most recently registered dynamic topic (used by newer phones for
+// rich clipboard metadata). A dynamic registration record must at least carry
+// the two-byte prefix, the name length and the name itself, otherwise the
+// packet is treated as truncated.
 func decodeTopics(packet []byte) ([]topic, error) {
 	if len(packet) > maxTopicPacket {
 		return nil, errMessageCenter
 	}
 	input := packet
-	if _, ok := takeBytes(&input, 1); !ok {
+	flags, ok := takeBytes(&input, 1)
+	if !ok || flags[0] != 0 {
+		// Only the uncompressed MessageCenter transport is supported.
 		return nil, errMessageCenter
 	}
 	if len(input) == 0 {
@@ -62,9 +67,6 @@ func decodeTopics(packet []byte) ([]topic, error) {
 			return nil, errMessageCenter
 		}
 		id := header[0]
-		if id >= 254 {
-			return nil, errMessageCenter
-		}
 		base, ok := takeBytes(&input, int(header[1]>>4))
 		if !ok {
 			return nil, errMessageCenter
@@ -90,6 +92,15 @@ func decodeTopics(packet []byte) ([]topic, error) {
 		extension, ok := takeBytes(&input, length)
 		if !ok {
 			return nil, errMessageCenter
+		}
+		if id == 255 {
+			if len(extension) < 3 {
+				return nil, errMessageCenter
+			}
+			nameLength := int(extension[2])
+			if 3+nameLength > len(extension) {
+				return nil, errMessageCenter
+			}
 		}
 		topics = append(topics, topic{
 			id:        id,

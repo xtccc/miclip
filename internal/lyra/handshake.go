@@ -601,6 +601,23 @@ type handshakeEvent struct {
 	gotText           bool
 	unsupported       bool
 	unsupportedDetail string
+	fetch             *clipboardAdvertisement
+}
+
+func applyClipboardDelivery(event *handshakeEvent, delivery clipboardDelivery) {
+	if delivery.gotText {
+		event.text = delivery.text
+		event.gotText = true
+		return
+	}
+	if delivery.fetch != nil {
+		event.fetch = delivery.fetch
+		return
+	}
+	if delivery.unsupported {
+		event.unsupported = true
+		event.unsupportedDetail = delivery.detail
+	}
 }
 
 // handle consumes one reassembled frame and returns frames that must be sent
@@ -617,16 +634,19 @@ func (h *handshake) handle(kind byte, body []byte) (out [][]byte, event handshak
 		if err := h.handleLogical(body, &out, &event); err != nil {
 			return nil, event, err
 		}
-	case 0x29:
+	case 0x21, 0x29:
 		if len(h.sessionKey) == 32 {
-			text, got, unsupported, detail, err := h.handleNetworking(body)
+			var delivery clipboardDelivery
+			var err error
+			if kind == 0x21 {
+				delivery, err = h.handleNetworkingDataFrame(body)
+			} else {
+				delivery, err = h.handleNetworking(body)
+			}
 			if err != nil {
 				return nil, event, err
 			}
-			event.text = text
-			event.gotText = got
-			event.unsupported = unsupported
-			event.unsupportedDetail = detail
+			applyClipboardDelivery(&event, delivery)
 		}
 	}
 	// The phone probes liveness with a 0x11 heartbeat; acknowledge it with a
@@ -769,23 +789,23 @@ func logicalPacket(source, destination, nonce uint64, key, inner []byte) ([]byte
 	return encodeFrame(0x11, appendBytesField(nil, 2, appendBytesField(nil, 1, logical)))
 }
 
-func (h *handshake) handleNetworking(body []byte) (string, bool, bool, string, error) {
+func (h *handshake) handleNetworking(body []byte) (clipboardDelivery, error) {
 	if len(body) < 2 {
-		return "", false, false, "", errors.New("lyra: truncated networking payload")
+		return clipboardDelivery{}, errors.New("lyra: truncated networking payload")
 	}
 	if body[0] != 1 {
 		// Destination 2 belongs to the file channel; ignore it.
-		return "", false, false, "", nil
+		return clipboardDelivery{}, nil
 	}
 	var plaintext []byte
 	switch body[1] {
 	case 1:
 		if len(body) < 2+28 {
-			return "", false, false, "", errors.New("lyra: truncated encrypted networking payload")
+			return clipboardDelivery{}, errors.New("lyra: truncated encrypted networking payload")
 		}
 		decrypted, err := aesGCMOpen(h.sessionKey, body[2:])
 		if err != nil {
-			return "", false, false, "", err
+			return clipboardDelivery{}, err
 		}
 		plaintext = decrypted
 	case 0:
@@ -794,17 +814,25 @@ func (h *handshake) handleNetworking(body []byte) (string, bool, bool, string, e
 		// well-formed clipboard topics are accepted below.
 		plaintext = body[2:]
 	default:
-		return "", false, false, "", fmt.Errorf("lyra: unexpected networking encryption mode %d", body[1])
+		return clipboardDelivery{}, fmt.Errorf("lyra: unexpected networking encryption mode %d", body[1])
 	}
-	text, kind, detail := decodeClipboardEventDetailed(plaintext)
-	switch kind {
-	case clipboardText:
-		return text, true, false, "", nil
-	case clipboardUnsupported:
-		return "", false, true, detail, nil
-	default:
-		return "", false, false, "", nil
+	return decodeClipboardDelivery(plaintext), nil
+}
+
+// handleNetworkingDataFrame handles a mesh-4 Networking data frame (0x21):
+//
+//	body = slot u8 | encrypted NetworkingPayload
+//
+// Only the main logical slot (1) is accepted.
+func (h *handshake) handleNetworkingDataFrame(body []byte) (clipboardDelivery, error) {
+	if len(body) < 2 || body[0] != 1 {
+		return clipboardDelivery{}, nil
 	}
+	plaintext, err := aesGCMOpen(h.sessionKey, body[1:])
+	if err != nil {
+		return clipboardDelivery{}, err
+	}
+	return decodeClipboardDelivery(plaintext), nil
 }
 
 func peerDeviceType(body []byte) (uint64, bool) {

@@ -85,6 +85,9 @@ type session struct {
 	sequence   uint8
 	lastText   string
 	out        chan queuedFrame
+	auxOut     chan queuedFrame
+	fetch      *richFetchJob
+	nextLocal  uint8
 }
 
 func New(opts Options) *Client {
@@ -461,11 +464,13 @@ func newSession(client *Client, device discoveredDevice, creds *credentials) *se
 		sequence = value[0]%127 + 1
 	}
 	sess := &session{
-		client:   client,
-		id:       device.ID,
-		creds:    creds,
-		sequence: sequence,
-		out:      make(chan queuedFrame, sessionQueue),
+		client:    client,
+		id:        device.ID,
+		creds:     creds,
+		sequence:  sequence,
+		out:       make(chan queuedFrame, sessionQueue),
+		auxOut:    make(chan queuedFrame, sessionQueue),
+		nextLocal: 2,
 	}
 	sess.setTarget(device)
 	return sess
@@ -658,6 +663,10 @@ func (s *session) connectAndServe(ctx context.Context) error {
 		_ = conn.Close()
 	}()
 
+	attemptCtx, cancelAttempt := context.WithCancel(ctx)
+	defer cancelAttempt()
+	defer s.stopFetch()
+
 	transport := newTransport(conn)
 	handshake, err := newHandshake(s.creds)
 	if err != nil {
@@ -689,18 +698,32 @@ func (s *session) connectAndServe(ctx context.Context) error {
 		if connected {
 			generation := s.currentGeneration()
 			for {
+				sent := false
 				select {
 				case queued := <-s.out:
+					sent = true
 					if queued.generation != generation {
 						continue
 					}
 					if err := transport.send(queued.data); err != nil {
 						return err
 					}
-					continue
 				default:
 				}
-				break
+				select {
+				case aux := <-s.auxOut:
+					sent = true
+					if aux.generation != generation {
+						continue
+					}
+					if err := transport.send(aux.data); err != nil {
+						return err
+					}
+				default:
+				}
+				if !sent {
+					break
+				}
 			}
 		}
 
@@ -711,7 +734,11 @@ func (s *session) connectAndServe(ctx context.Context) error {
 		if connected && now.Sub(lastReceived) > sessionIdle {
 			return errors.New("lyra: phone connection timed out")
 		}
-		waitUntil := now.Add(transportPoll)
+		poll := transportPoll
+		if connected && s.hasActiveFetch() {
+			poll = richFetchPoll
+		}
+		waitUntil := now.Add(poll)
 		if !connected && deadline.Before(waitUntil) {
 			waitUntil = deadline
 		}
@@ -738,6 +765,9 @@ func (s *session) connectAndServe(ctx context.Context) error {
 			}
 			s.client.logf("lyra: frame 0x%02x from %s (%d bytes) body=%x", kind, s.id, len(message), sample)
 		}
+		if s.routeFetchFrame(kind, body) {
+			continue
+		}
 		out, event, err := handshake.handle(kind, body)
 		if err != nil {
 			return err
@@ -752,11 +782,21 @@ func (s *session) connectAndServe(ctx context.Context) error {
 			s.setConnected(handshake.sessionKey)
 			s.client.logf("lyra: session %s authenticated", s.id)
 		}
+		if event.gotText || event.unsupported || event.fetch != nil {
+			// Every new clipboard advertisement supersedes earlier work.
+			if s.hasActiveFetch() {
+				s.client.logf("lyra: clipboard fetch from %s superseded by newer metadata", s.id)
+			}
+			s.stopFetch()
+		}
+		if event.fetch != nil {
+			s.startRichFetch(attemptCtx, handshake, conn, s.currentGeneration(), event.fetch)
+		}
 		if event.gotText {
 			s.deliverText(event.text)
 		}
 		if event.unsupported {
-			s.client.logf("lyra: clipboard content from %s is not inline text; ignored (%s)", s.id, event.unsupportedDetail)
+			s.client.logf("lyra: clipboard content from %s is not supported inline text; ignored (%s)", s.id, event.unsupportedDetail)
 		}
 	}
 }
