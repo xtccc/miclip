@@ -49,6 +49,11 @@ type Client struct {
 	cached       []cachedEndpoint
 	cachePending bool
 	mdnsIDs      map[string]bool
+
+	// offerMu guards the current local clipboard offer and its sequence.
+	offerMu  sync.Mutex
+	offer    *clipboardOffer
+	offerSeq uint8
 }
 
 type deviceState struct {
@@ -83,19 +88,21 @@ type session struct {
 	id     string
 	creds  *credentials
 
-	mu         sync.Mutex
-	target     sessionTarget
-	targetName string
-	conn       *net.UDPConn
-	connected  bool
-	key        []byte
-	generation uint64
-	sequence   uint8
-	lastText   string
-	out        chan queuedFrame
-	auxOut     chan queuedFrame
-	fetch      *richFetchJob
-	nextLocal  uint8
+	mu           sync.Mutex
+	target       sessionTarget
+	targetName   string
+	conn         *net.UDPConn
+	connected    bool
+	key          []byte
+	generation   uint64
+	sequence     uint8
+	lastText     string
+	out          chan queuedFrame
+	auxOut       chan queuedFrame
+	fetch        *richFetchJob
+	inbound      *clipboardFileService
+	nextLocal    uint8
+	offerSeqSent uint8
 }
 
 func New(opts Options) *Client {
@@ -586,6 +593,7 @@ func (s *session) setDisconnected(err error) {
 	s.connected = false
 	s.key = nil
 	s.generation++
+	s.offerSeqSent = 0
 	s.mu.Unlock()
 	s.discardQueue()
 	if wasConnected || err != nil {
@@ -700,6 +708,7 @@ func (s *session) connectAndServe(ctx context.Context) error {
 	attemptCtx, cancelAttempt := context.WithCancel(ctx)
 	defer cancelAttempt()
 	defer s.stopFetch()
+	defer s.stopInboundFileService()
 
 	transport := newTransport(conn)
 	handshake, err := newHandshake(s.creds)
@@ -806,6 +815,22 @@ func (s *session) connectAndServe(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		if event.inboundFileIssue != "" {
+			s.client.logf("lyra: ignoring invalid inbound clipboard file channel from %s: %s", s.id, event.inboundFileIssue)
+		}
+		var inboundLocal uint8
+		var inboundReply []byte
+		if event.inboundFile != nil {
+			s.stopInboundFileService()
+			inboundLocal = s.allocateLocal()
+			reply, replyErr := handshake.buildInboundFileReply(event.inboundFile, inboundLocal)
+			if replyErr != nil {
+				s.client.logf("lyra: clipboard file channel reply for %s failed: %v", s.id, replyErr)
+			} else {
+				inboundReply = reply
+				out = append(out, reply)
+			}
+		}
 		for _, frame := range out {
 			if err := transport.send(frame); err != nil {
 				return err
@@ -815,6 +840,10 @@ func (s *session) connectAndServe(ctx context.Context) error {
 			connected = true
 			s.setConnected(handshake.sessionKey)
 			s.client.logf("lyra: session %s authenticated", s.id)
+			s.announceCurrentOffer()
+		}
+		if event.inboundFile != nil && len(inboundReply) > 0 {
+			s.startInboundFileService(attemptCtx, handshake, conn, s.currentGeneration(), event.inboundFile, inboundLocal)
 		}
 		if event.gotText || event.unsupported || event.fetch != nil {
 			// Every new clipboard advertisement supersedes earlier work.

@@ -616,14 +616,26 @@ func TestNetworkingProbeCarriesClipboardService(t *testing.T) {
 	if !ok {
 		t.Fatal("probe has no device block")
 	}
-	service, ok := bytesField(device, 14)
-	if !ok {
-		t.Fatal("probe has no service")
+	fields, err := parseFields(device)
+	if err != nil {
+		t.Fatalf("probe device fields: %v", err)
 	}
-	name, _ := bytesField(service, 1)
-	pkg, _ := bytesField(service, 2)
-	if string(name) != "universalClipboard" || string(pkg) != "com.milink.service" {
-		t.Fatalf("service = %q@%q", name, pkg)
+	services := map[string]bool{}
+	serviceCount := 0
+	for _, field := range fields {
+		if field.id != 14 || field.wireType != 2 {
+			continue
+		}
+		serviceCount++
+		name, _ := bytesField(field.bytes, 1)
+		pkg, _ := bytesField(field.bytes, 2)
+		services[string(name)+"@"+string(pkg)] = true
+	}
+	if serviceCount != 3 ||
+		!services["universalClipboard@com.milink.service"] ||
+		!services["miLyraShare@com.xiaomi.hyperConnect"] ||
+		!services["miLyraShareTransfer@com.xiaomi.hyperConnect"] {
+		t.Fatalf("services = %v (count %d)", services, serviceCount)
 	}
 	group, ok := bytesField(device, 15)
 	if !ok {
