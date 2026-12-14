@@ -64,6 +64,10 @@ type Device struct {
 	Model     string
 	Address   string
 	Connected bool
+	// Online is true while the device is still announcing on mDNS or its
+	// session received a packet recently. It goes false after a short TTL
+	// when the phone's interconnect service disappears.
+	Online bool
 }
 
 // Status is what the UI shows about the sync engine.

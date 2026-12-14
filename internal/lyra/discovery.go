@@ -225,30 +225,42 @@ func isLocalAddress(ip net.IP) bool {
 	return false
 }
 
-// browseLoop keeps an mDNS browse alive for the lifetime of ctx. zeroconf
-// runs one query loop per resolver; if it ever closes the entry channel we
-// restart with a short delay so a transient socket error cannot permanently
-// stop discovery.
+// browseLoop runs a short mDNS browse over and over. zeroconf reports a
+// service once and then keeps the channel open, so a single long browse can
+// miss a phone that answered while the resolver was busy; a fresh query every
+// few seconds also refreshes lastSeen for the online/offline state.
 func (c *Client) browseLoop(ctx context.Context) {
 	for ctx.Err() == nil {
-		entries := make(chan *zeroconf.ServiceEntry, 16)
-		resolver, err := zeroconf.NewResolver()
-		if err == nil {
-			err = resolver.Browse(ctx, lyraMDNSService, "local.", entries)
+		c.browseOnce(ctx, 5*time.Second)
+		if !sleepContext(ctx, time.Second) {
+			return
 		}
-		if err != nil {
-			c.logf("lyra: mDNS browse unavailable: %v", err)
-			if !sleepContext(ctx, 5*time.Second) {
+	}
+}
+
+func (c *Client) browseOnce(parent context.Context, timeout time.Duration) {
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	entries := make(chan *zeroconf.ServiceEntry, 16)
+	resolver, err := zeroconf.NewResolver()
+	if err != nil {
+		c.logf("lyra: mDNS resolver unavailable: %v", err)
+		return
+	}
+	if err := resolver.Browse(ctx, lyraMDNSService, "local.", entries); err != nil {
+		c.logf("lyra: mDNS browse unavailable: %v", err)
+		return
+	}
+	for {
+		select {
+		case entry, ok := <-entries:
+			if !ok {
 				return
 			}
-			continue
-		}
-		for entry := range entries {
 			if device, ok := advertisementFromEntry(entry); ok {
 				c.handleDiscovered(device)
 			}
-		}
-		if !sleepContext(ctx, time.Second) {
+		case <-ctx.Done():
 			return
 		}
 	}

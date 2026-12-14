@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/xtccc/miclip/internal/lyra"
 	"github.com/xtccc/miclip/internal/store"
 )
 
@@ -23,6 +24,8 @@ type App struct {
 	starting    *ui.Signal[bool]
 	lastError   *ui.Signal[string]
 	deviceNames *ui.Signal[string]
+	devices     *ui.Signal[[]lyra.Device]
+	devicesOpen *ui.Signal[bool]
 	now         *ui.Signal[time.Time]
 
 	confirmClear *ui.Signal[bool]
@@ -71,6 +74,8 @@ func NewApp(ctrl Service) *App {
 		starting:     ui.NewSignal(true),
 		lastError:    ui.NewSignal(""),
 		deviceNames:  ui.NewSignal(""),
+		devices:      ui.NewSignalFunc[[]lyra.Device](nil, nil),
+		devicesOpen:  ui.NewSignal(false),
 		now:          ui.NewSignal(time.Now()),
 		confirmClear: ui.NewSignal(false),
 		loginStatus:  ui.NewSignal("正在获取登录二维码…"),
@@ -141,6 +146,7 @@ func (a *App) Refresh() {
 	}
 	a.online.Set(online)
 	a.deviceNames.Set(strings.Join(names, "、"))
+	a.devices.Set(append([]lyra.Device(nil), st.Devices...))
 	a.lastError.Set(st.LastError)
 }
 

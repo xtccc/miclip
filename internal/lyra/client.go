@@ -15,10 +15,15 @@ import (
 
 const (
 	handshakeTimeout = 20 * time.Second
-	sessionIdle      = 120 * time.Second
-	reconnectMin     = time.Second
-	reconnectMax     = 30 * time.Second
-	sessionQueue     = 32
+	sessionIdle      = 45 * time.Second
+	// A device is marked offline when neither mDNS announcements nor session
+	// packets have been seen for this long, and forgotten after a while so
+	// the device list does not grow forever.
+	deviceOnlineTTL   = 45 * time.Second
+	deviceForgetAfter = 10 * time.Minute
+	reconnectMin      = time.Second
+	reconnectMax      = 30 * time.Second
+	sessionQueue      = 32
 )
 
 // Client is the sync engine. Run discovers phones and keeps sessions alive
@@ -42,7 +47,10 @@ type deviceState struct {
 	address    string
 	deviceType uint8
 	connected  bool
+	online     bool
+	lastSeen   time.Time
 	session    *session
+	cancel     context.CancelFunc
 }
 
 type sessionTarget struct {
@@ -127,6 +135,11 @@ func (c *Client) Run(ctx context.Context) error {
 		defer c.wg.Done()
 		c.browseLoop(runCtx)
 	}()
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		c.expireDevices(runCtx)
+	}()
 
 	<-runCtx.Done()
 	c.wg.Wait()
@@ -194,6 +207,7 @@ func (c *Client) Devices() []Device {
 			Model:     state.model,
 			Address:   state.address,
 			Connected: state.connected,
+			Online:    state.online,
 		})
 	}
 	c.mu.Unlock()
@@ -215,6 +229,7 @@ func (c *Client) emitStatus() {
 			Model:     state.model,
 			Address:   state.address,
 			Connected: state.connected,
+			Online:    state.online,
 		})
 	}
 	lastErr := c.lastErr
@@ -223,12 +238,17 @@ func (c *Client) emitStatus() {
 	callback(Status{Devices: devices, LastError: lastErr})
 }
 
-func (c *Client) updateSessionState(id string, connected bool, err error) {
+func (c *Client) updateSessionState(s *session, connected bool, err error) {
 	c.mu.Lock()
-	if state := c.devices[id]; state != nil {
-		state.connected = connected
+	state := c.devices[s.id]
+	if state == nil || state.session != s {
+		c.mu.Unlock()
+		return
 	}
+	state.connected = connected
 	if connected {
+		state.online = true
+		state.lastSeen = time.Now()
 		c.lastErr = ""
 	} else if err != nil {
 		c.lastErr = err.Error()
@@ -253,6 +273,11 @@ func (c *Client) handleDiscovered(device discoveredDevice) {
 		c.devices[device.ID] = state
 		changed = true
 	}
+	state.lastSeen = time.Now()
+	if !state.online {
+		state.online = true
+		changed = true
+	}
 	name := device.Model
 	if name == "" {
 		name = device.Host
@@ -273,24 +298,82 @@ func (c *Client) handleDiscovered(device discoveredDevice) {
 		state.deviceType = device.DeviceType
 		changed = true
 	}
-	start := false
+	var startCtx context.Context
+	var startSess *session
 	if state.session == nil {
+		startCtx, state.cancel = context.WithCancel(runCtx)
 		state.session = newSession(c, device, c.creds)
-		start = true
+		startSess = state.session
 	}
 	sess := state.session
 	c.mu.Unlock()
 
-	if start {
+	if startSess != nil {
 		c.wg.Add(1)
 		go func() {
 			defer c.wg.Done()
-			sess.run(runCtx)
+			startSess.run(startCtx)
 		}()
 	}
 	sess.setTarget(device)
 	if changed {
 		c.emitStatus()
+	}
+}
+
+// touchDevice refreshes liveness from a session packet, so a phone whose
+// mDNS is quiet but whose session still answers stays online.
+func (c *Client) touchDevice(id string) {
+	c.mu.Lock()
+	state := c.devices[id]
+	changed := false
+	if state != nil {
+		state.lastSeen = time.Now()
+		if !state.online {
+			state.online = true
+			changed = true
+		}
+	}
+	c.mu.Unlock()
+	if changed {
+		c.emitStatus()
+	}
+}
+
+// expireDevices marks devices offline when neither mDNS nor session traffic
+// arrives for deviceOnlineTTL, and forgets them after deviceForgetAfter.
+func (c *Client) expireDevices(ctx context.Context) {
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		now := time.Now()
+		changed := false
+		c.mu.Lock()
+		for id, state := range c.devices {
+			if state.online && now.Sub(state.lastSeen) > deviceOnlineTTL {
+				state.online = false
+				state.connected = false
+				if state.cancel != nil {
+					state.cancel()
+					state.cancel = nil
+				}
+				state.session = nil
+				changed = true
+			}
+			if !state.online && now.Sub(state.lastSeen) > deviceForgetAfter {
+				delete(c.devices, id)
+				changed = true
+			}
+		}
+		c.mu.Unlock()
+		if changed {
+			c.emitStatus()
+		}
 	}
 }
 
@@ -377,7 +460,7 @@ func (s *session) setConnected(key []byte) {
 	s.key = append([]byte(nil), key...)
 	s.generation++
 	s.mu.Unlock()
-	s.client.updateSessionState(s.id, true, nil)
+	s.client.updateSessionState(s, true, nil)
 }
 
 func (s *session) setDisconnected(err error) {
@@ -389,7 +472,7 @@ func (s *session) setDisconnected(err error) {
 	s.mu.Unlock()
 	s.discardQueue()
 	if wasConnected || err != nil {
-		s.client.updateSessionState(s.id, false, err)
+		s.client.updateSessionState(s, false, err)
 	}
 }
 
@@ -563,6 +646,7 @@ func (s *session) connectAndServe(ctx context.Context) error {
 			continue
 		}
 		lastReceived = time.Now()
+		s.client.touchDevice(s.id)
 
 		kind, body, err := decodeFrame(message)
 		if err != nil {

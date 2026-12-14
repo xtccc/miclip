@@ -7,6 +7,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/xtccc/miclip/internal/lyra"
 	"github.com/xtccc/miclip/internal/store"
 )
 
@@ -114,10 +115,14 @@ func (a *App) mainTopBar() {
 			ui.Text("小米跨设备剪贴板").Style(subtitleStyle)
 		})
 		ui.Spacer()
-		ui.Row().Style(statusPillStyle).Tooltip(a.statusTooltip).Children(func() {
+		var pill ui.Element
+		pill = ui.Row().Style(statusPillStyle).Tooltip("点击查看设备状态").OnClick(func() {
+			a.devicesOpen.Set(!a.devicesOpen.Peek())
+		}).Children(func() {
 			ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(a.statusColor))
 			ui.Text(a.statusText).Style(statusTextStyle)
 		})
+		ui.Popover(pill, a.devicesOpen, a.devicePanel)
 		ui.Button(a.pauseLabel).Style(compactButton).Tooltip("暂停或恢复与手机的剪贴板同步").
 			OnClick(a.TogglePause)
 		ui.Button(a.accountLabel).Style(compactButton).Tooltip("扫码登录，或导入 mi-clip 的凭据").
@@ -299,6 +304,61 @@ func (a *App) statusTooltip() string {
 		return "登录后即可与手机同步"
 	}
 	return "在同一局域网内自动连接手机"
+}
+
+// devicePanel is the popover shown when the status pill is clicked.
+func (a *App) devicePanel(panel ui.Element) {
+	panel.Style(
+		s.Width(310), s.Padding(14), s.Gap(10),
+		s.Background(s.Palette.Surface), s.Radius(12),
+		s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+	)
+	ui.Column().Style(s.Gap(10)).Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+			ui.Text("设备").Style(s.FontSize(14), s.FontWeight(s.Bold))
+			ui.Text("局域网自动发现").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+		})
+		ui.Show(func() bool { return len(a.devices.Get()) == 0 }, func() {
+			ui.Text("暂未发现设备，确认手机与电脑在同一局域网并打开小米互联。").
+				Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+		}, func() {
+			ui.For(a.devices, func(d lyra.Device) string { return d.ID }, a.deviceRow)
+		})
+	})
+}
+
+func (a *App) deviceRow(d lyra.Device) {
+	color := s.Palette.TextMuted
+	label := "离线"
+	switch {
+	case d.Connected:
+		color = s.Palette.Success
+		label = "已连接"
+	case d.Online:
+		color = s.Palette.Warning
+		label = "在线"
+	}
+	name := d.Name
+	if name == "" {
+		name = d.ID
+	}
+	sub := d.Model
+	if d.Address != "" {
+		if sub != "" {
+			sub += " · "
+		}
+		sub += d.Address
+	}
+	ui.Row().Style(s.Align(s.Center), s.Gap(10), s.Padding(6, 0)).Children(func() {
+		ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(color))
+		ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+			ui.Text(name).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+			if sub != "" {
+				ui.Text(sub).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+			}
+		})
+		ui.Text(label).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(color))
+	})
 }
 
 func (a *App) countText() string {
