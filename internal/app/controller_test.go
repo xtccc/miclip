@@ -51,11 +51,13 @@ func (c *testClip) writes() []clip.Content {
 }
 
 type testSync struct {
-	opts    lyra.Options
-	started chan struct{}
-	once    sync.Once
-	mu      sync.Mutex
-	sent    []string
+	opts     lyra.Options
+	started  chan struct{}
+	once     sync.Once
+	mu       sync.Mutex
+	sent     []string
+	shares   []testShareCall
+	shareErr error
 }
 
 func newTestSync(opts lyra.Options) *testSync {

@@ -174,6 +174,7 @@ type handshake struct {
 
 	peerType     uint64
 	havePeerInfo bool
+	peerCert     *x509.Certificate
 
 	shared       []byte
 	serverPublic []byte
@@ -353,7 +354,8 @@ func (h *handshake) clientFinished(logical, notify []byte) ([]byte, error) {
 	if err != nil {
 		return nil, errors.New("lyra: peer credential authentication failed")
 	}
-	if _, err := verifyPeerCredential(credential, h.creds.accountCert, h.creds.uid, h.peerType, suites.public, h.clientPublic, time.Now()); err != nil {
+	peerCert, err := verifyPeerCredential(credential, h.creds.accountCert, h.creds.uid, h.peerType, suites.public, h.clientPublic, time.Now())
+	if err != nil {
 		return nil, err
 	}
 
@@ -400,6 +402,7 @@ func (h *handshake) clientFinished(logical, notify []byte) ([]byte, error) {
 	h.shared = shared
 	h.serverPublic = append([]byte(nil), suites.public...)
 	h.serverRandom = append([]byte(nil), suites.random...)
+	h.peerCert = peerCert
 	h.finishedSent = true
 	return encodeFrame(0x11, appendBytesField(nil, 2, appendBytesField(nil, 1, logicalBody)))
 }
@@ -883,7 +886,7 @@ func encodeService(name, pkg string, data []byte) ([]byte, error) {
 }
 
 // networkingProbe builds the encrypted 0x29 payload that advertises the
-// local device and its universalClipboard service.
+// local device and its universalClipboard and native Mi Share services.
 func (h *handshake) networkingProbe() ([]byte, error) {
 	if len(h.sessionKey) != 32 {
 		return nil, errors.New("lyra: networking probe before authentication")
@@ -903,11 +906,13 @@ func (h *handshake) networkingProbe() ([]byte, error) {
 	device = appendBytesField(device, 23, []byte(didHex))
 	device = appendIntegerField(device, 10, 5)
 
-	service, err := encodeService("universalClipboard", "com.milink.service", []byte{0})
-	if err != nil {
-		return nil, err
+	for _, advertised := range localServices() {
+		service, err := encodeService(advertised.name, advertised.pkg, advertised.data)
+		if err != nil {
+			return nil, err
+		}
+		device = appendBytesField(device, 14, service)
 	}
-	device = appendBytesField(device, 14, service)
 
 	challenge, err := randomBytes(32)
 	if err != nil {

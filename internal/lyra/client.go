@@ -2,6 +2,7 @@ package lyra
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -49,6 +50,10 @@ type Client struct {
 	cached       []cachedEndpoint
 	cachePending bool
 	mdnsIDs      map[string]bool
+
+	// Native Mi Share: one share task (incoming or outgoing) at a time.
+	shareMu     sync.Mutex
+	shareActive bool
 }
 
 type deviceState struct {
@@ -83,19 +88,21 @@ type session struct {
 	id     string
 	creds  *credentials
 
-	mu         sync.Mutex
-	target     sessionTarget
-	targetName string
-	conn       *net.UDPConn
-	connected  bool
-	key        []byte
-	generation uint64
-	sequence   uint8
-	lastText   string
-	out        chan queuedFrame
-	auxOut     chan queuedFrame
-	fetch      *richFetchJob
-	nextLocal  uint8
+	mu          sync.Mutex
+	target      sessionTarget
+	targetName  string
+	conn        *net.UDPConn
+	connected   bool
+	key         []byte
+	generation  uint64
+	sequence    uint8
+	lastText    string
+	out         chan queuedFrame
+	auxOut      chan queuedFrame
+	fetch       *richFetchJob
+	activeShare shareHandler
+	peerCert    *x509.Certificate
+	nextLocal   uint8
 }
 
 func New(opts Options) *Client {
@@ -585,6 +592,7 @@ func (s *session) setDisconnected(err error) {
 	wasConnected := s.connected
 	s.connected = false
 	s.key = nil
+	s.peerCert = nil
 	s.generation++
 	s.mu.Unlock()
 	s.discardQueue()
@@ -700,6 +708,7 @@ func (s *session) connectAndServe(ctx context.Context) error {
 	attemptCtx, cancelAttempt := context.WithCancel(ctx)
 	defer cancelAttempt()
 	defer s.stopFetch()
+	defer s.stopShare()
 
 	transport := newTransport(conn)
 	handshake, err := newHandshake(s.creds)
@@ -799,6 +808,9 @@ func (s *session) connectAndServe(ctx context.Context) error {
 			}
 			s.client.logf("lyra: frame 0x%02x from %s (%d bytes) body=%x", kind, s.id, len(message), sample)
 		}
+		if s.routeShareFrame(kind, body, handshake) {
+			continue
+		}
 		if s.routeFetchFrame(kind, body) {
 			continue
 		}
@@ -814,6 +826,9 @@ func (s *session) connectAndServe(ctx context.Context) error {
 		if event.connected && !connected {
 			connected = true
 			s.setConnected(handshake.sessionKey)
+			s.mu.Lock()
+			s.peerCert = handshake.peerCert
+			s.mu.Unlock()
 			s.client.logf("lyra: session %s authenticated", s.id)
 		}
 		if event.gotText || event.unsupported || event.fetch != nil {

@@ -123,8 +123,11 @@ func (s *session) routeFetchFrame(kind byte, body []byte) bool {
 		}
 	case 0x29:
 		// Legacy main-connection networking uses destination slot 1; the new
-		// clipboard logical channel is allocated from slot 2 onward.
-		if body[0] != 1 {
+		// clipboard logical channel is allocated from slot 2 onward. Only this
+		// job's slots are consumed so an active native share channel keeps its
+		// own control frames.
+		slot := body[0]
+		if slot != 1 && (slot == job.local || slot == uint8(job.peerLocal.Load())) {
 			matched = true
 		}
 	}

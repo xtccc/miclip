@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"runtime"
@@ -13,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/xtccc/miclip/internal/app"
+	"github.com/xtccc/miclip/internal/lyra"
 )
 
 type desktop struct {
@@ -227,6 +229,7 @@ func (d *desktop) trayMenu() *mygo.Menu {
 	return mygo.NewMenu([]*mygo.MenuItem{
 		{Label: "显示历史", Click: func(*mygo.MenuItem, *mygo.Window) { d.showMain() }},
 		{Label: pauseLabel, Click: func(*mygo.MenuItem, *mygo.Window) { d.app.TogglePause() }},
+		{Label: "发送文件到手机…", Click: func(*mygo.MenuItem, *mygo.Window) { go d.pickAndSendFiles() }},
 		mygo.Separator(),
 		{Label: "退出", Click: func(*mygo.MenuItem, *mygo.Window) { d.quit() }},
 	})
@@ -239,6 +242,75 @@ func (d *desktop) installTrayMenu() {
 		return
 	}
 	d.tray.SetMenu(d.trayMenu())
+}
+
+// pickAndSendFiles lets the user pick a connected phone (when several are
+// online) and files in the system's native dialogs, then sends them with
+// native Mi Share. Completion and failures surface as notifications.
+func (d *desktop) pickAndSendFiles() {
+	if d.ctrl == nil {
+		return
+	}
+	var targets []lyra.Device
+	for _, device := range d.ctrl.Status().Devices {
+		if device.Connected {
+			targets = append(targets, device)
+		}
+	}
+	if len(targets) == 0 {
+		d.notify("发送文件到手机", "尚未连接手机，请先登录并等待手机上线")
+		return
+	}
+	target := ""
+	if len(targets) > 1 {
+		buttons := make([]string, 0, len(targets)+1)
+		for _, device := range targets {
+			name := device.Name
+			if name == "" {
+				name = device.ID
+			}
+			buttons = append(buttons, name)
+		}
+		buttons = append(buttons, "取消")
+		result, err := mygo.Dialog.Message(mygo.MessageOptions{
+			Parent:       d.main,
+			Type:         mygo.MessageQuestion,
+			Title:        "发送文件到手机",
+			Message:      "选择接收文件的手机",
+			Buttons:      buttons,
+			CancelButton: len(buttons) - 1,
+		})
+		if err != nil || result.Button < 0 || result.Button >= len(targets) {
+			return
+		}
+		target = targets[result.Button].ID
+	}
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Parent:      d.main,
+		Title:       "选择要发送的文件",
+		ButtonLabel: "发送",
+		Multiple:    true,
+		Filters:     []mygo.FileFilter{{Name: "所有文件", Extensions: []string{"*"}}},
+	})
+	if err != nil {
+		log.Printf("MiClip: share file dialog: %v", err)
+		d.notify("发送文件到手机", "无法打开文件选择框")
+		return
+	}
+	if len(paths) == 0 {
+		return
+	}
+	d.notify("发送文件到手机", fmt.Sprintf("正在向手机发送 %d 个文件，请在手机上确认…", len(paths)))
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+		defer cancel()
+		if err := d.ctrl.SendFiles(ctx, target, paths); err != nil {
+			log.Printf("MiClip: share send: %v", err)
+			d.notify("发送文件到手机失败", err.Error())
+			return
+		}
+		d.notify("文件已发送到手机", fmt.Sprintf("已发送 %d 个文件", len(paths)))
+	}()
 }
 
 func (d *desktop) quit() {
