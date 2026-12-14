@@ -89,6 +89,7 @@ type phoneEvent struct {
 const (
 	phoneText = iota
 	phoneFiles
+	phoneShareReceived
 )
 
 // NewController returns a controller. Call Start before using it, after the
@@ -397,7 +398,24 @@ func (c *Controller) acceptPhone(ev phoneEvent) {
 	c.mu.Lock()
 	paused, base, gen := c.paused, c.ctx, c.syncGen
 	c.mu.Unlock()
-	if paused || base == nil || ev.gen != gen {
+	if base == nil || ev.gen != gen {
+		return
+	}
+	if ev.kind == phoneShareReceived {
+		// Native Mi Share receipts are already saved by the protocol layer;
+		// record them in history and notify without touching the clipboard.
+		if paused {
+			return
+		}
+		content := clip.Content{Kind: clip.KindFiles, Files: ev.files}
+		if isEmptyContent(content) {
+			return
+		}
+		c.addContent(content, "phone")
+		c.emit(Event{Kind: EventIncomingFiles, Text: filesPreview(ev.files), Source: "phone"})
+		return
+	}
+	if paused {
 		return
 	}
 	var content clip.Content
@@ -732,6 +750,7 @@ func (c *Controller) runSync(ctx context.Context, creds *lyra.Credentials, gen i
 			OnFiles: func(paths []string) {
 				c.enqueuePhone(phoneEvent{gen: gen, kind: phoneFiles, files: append([]string(nil), paths...)})
 			},
+			OnShare:           func(ev lyra.ShareEvent) { c.onShareEvent(gen, ev) },
 			OnStatus:          func(st lyra.Status) { c.onStatus(gen, st) },
 			Logf:              c.opts.Logf,
 			DebugFrames:       os.Getenv("MICLIP_DEBUG_FRAMES") != "",
@@ -769,6 +788,60 @@ func (c *Controller) runSync(ctx context.Context, creds *lyra.Credentials, gen i
 			backoff *= 2
 		}
 	}
+}
+
+// onShareEvent routes native Mi Share progress to history/notifications and
+// the log. It runs on protocol goroutines and never blocks.
+func (c *Controller) onShareEvent(gen int, ev lyra.ShareEvent) {
+	switch ev.Phase {
+	case lyra.ShareCompleted:
+		if ev.Direction == "in" {
+			c.logf("native share: received %d file(s) from phone", len(ev.Files))
+			c.enqueuePhone(phoneEvent{gen: gen, kind: phoneShareReceived, files: append([]string(nil), ev.Files...)})
+			return
+		}
+		c.logf("native share: sent %d file(s) to %s", ev.FileCount, ev.TargetID)
+	case lyra.ShareFailed:
+		c.logf("native share %s failed: %v", ev.Direction, ev.Err)
+	case lyra.ShareCancelled:
+		c.logf("native share %s cancelled", ev.Direction)
+	case lyra.ShareWaiting:
+		c.logf("native share: waiting for phone confirmation")
+	case lyra.ShareFileDone:
+		c.logf("native share: phone saved %s", ev.File)
+	}
+}
+
+// SendFiles sends local files to a connected phone using native Mi Share.
+// targetID selects the phone ("" uses the only connected device). Progress
+// and per-file events flow through the lyra options callbacks; the call
+// returns when the phone confirms every file, the context is cancelled, or
+// the transfer fails.
+func (c *Controller) SendFiles(ctx context.Context, targetID string, paths []string) error {
+	c.mu.Lock()
+	client, base := c.syncClient, c.ctx
+	c.mu.Unlock()
+	if client == nil || base == nil {
+		return errors.New("尚未连接手机")
+	}
+	sharer, ok := client.(interface {
+		SendFiles(context.Context, string, []string) error
+	})
+	if !ok {
+		return errors.New("当前同步实现不支持发送文件")
+	}
+	if ctx == nil {
+		ctx = base
+	} else {
+		merged, cancel := context.WithCancel(ctx)
+		stop := context.AfterFunc(base, cancel)
+		defer func() {
+			stop()
+			cancel()
+		}()
+		ctx = merged
+	}
+	return sharer.SendFiles(ctx, targetID, paths)
 }
 
 func (c *Controller) onStatus(gen int, st lyra.Status) {

@@ -116,9 +116,14 @@ func (a *App) dispatch(fn func()) {
 }
 
 func (a *App) handleEvent(ev Event) {
-	if ev.Kind == EventIncomingText && a.OnNotify != nil {
-		if a.Focused == nil || !a.Focused() {
+	switch ev.Kind {
+	case EventIncomingText:
+		if a.OnNotify != nil && (a.Focused == nil || !a.Focused()) {
 			a.OnNotify("来自手机", notifyBody(ev.Text))
+		}
+	case EventIncomingFiles:
+		if a.OnNotify != nil && (a.Focused == nil || !a.Focused()) {
+			a.OnNotify("已收到来自手机的文件", notifyBody(ev.Text))
 		}
 	}
 	a.Refresh()

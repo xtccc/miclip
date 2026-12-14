@@ -55,38 +55,45 @@ func encodeLogicalFrame(env logicalEnvelope) ([]byte, error) {
 // decodeLogicalEnvelope decodes the body of a 0x11 frame (without the 4-byte
 // frame header).
 func decodeLogicalEnvelope(body []byte) (logicalEnvelope, error) {
+	_, env, err := decodeLogicalEnvelopeRaw(body)
+	return env, err
+}
+
+// decodeLogicalEnvelopeRaw also returns the raw logical message (fields
+// 1..5), which file-channel Sync requests are verified against.
+func decodeLogicalEnvelopeRaw(body []byte) ([]byte, logicalEnvelope, error) {
 	var out logicalEnvelope
 	outer, ok := bytesField(body, 2)
 	if !ok {
-		return out, errLogicalEnvelope
+		return nil, out, errLogicalEnvelope
 	}
 	frame, ok := bytesField(outer, 1)
 	if !ok {
-		return out, errLogicalEnvelope
+		return nil, out, errLogicalEnvelope
 	}
 	local, ok := integerField(frame, 1)
 	if !ok || local > 0xff {
-		return out, errLogicalEnvelope
+		return nil, out, errLogicalEnvelope
 	}
 	remote, _ := integerField(frame, 2)
 	if remote > 0xff {
-		return out, errLogicalEnvelope
+		return nil, out, errLogicalEnvelope
 	}
 	full, ok := integerField(frame, 3)
 	if !ok || full > 0xffffffff {
-		return out, errLogicalEnvelope
+		return nil, out, errLogicalEnvelope
 	}
 	encrypted, _ := integerField(frame, 4)
 	inner, ok := bytesField(frame, 5)
 	if !ok {
-		return out, errLogicalEnvelope
+		return nil, out, errLogicalEnvelope
 	}
 	out.local = uint8(local)
 	out.remote = uint8(remote)
 	out.full = uint32(full)
 	out.encrypted = encrypted != 0
 	out.body = inner
-	return out, nil
+	return frame, out, nil
 }
 
 func logicalFullFromFrameBody(body []byte) (uint32, bool) {

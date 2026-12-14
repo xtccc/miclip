@@ -23,6 +23,10 @@ const (
 	// EventIncomingText means the phone copied text, which is now in the
 	// local clipboard too. The UI may notify the user.
 	EventIncomingText
+	// EventIncomingFiles means native Mi Share received files from the
+	// phone. They are saved on disk and recorded in history; Text holds a
+	// short file-name summary. The UI may notify the user.
+	EventIncomingFiles
 )
 
 // Service is what the views need from the controller. Tests replace it with

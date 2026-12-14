@@ -30,6 +30,7 @@ const (
 	fakePhoneSupersede
 	fakePhoneRetry
 	fakePhoneServeFiles
+	fakePhoneNoClipboard
 )
 
 type fakeMainDatagram struct {
@@ -102,6 +103,12 @@ type fakePhone struct {
 	mediaResponses   []clipboardTextResponse
 	syncFulls        []uint32
 	targetText       string
+
+	// Native share tests: intercept frames and queue phone-originated frames
+	// on the run goroutine (transport is not safe for concurrent use).
+	hook      func(kind byte, body []byte) (bool, error)
+	outMain   chan []byte
+	mainReady chan struct{}
 }
 
 func makeSharedAccount(t *testing.T) (*credentials, *x509.Certificate, *x509.Certificate, *ecdsa.PrivateKey) {
@@ -158,6 +165,8 @@ func newFakePhone(t *testing.T, mode fakePhoneMode) *fakePhone {
 		fileUDPIn:   make(chan []byte, 64),
 		errCh:       make(chan error, 4),
 		done:        make(chan struct{}),
+		outMain:     make(chan []byte, 128),
+		mainReady:   make(chan struct{}, 1),
 		phoneLocal:  0x92,
 		mediaSdkID:  0x22334455,
 		targetText:  "小米笔记富文本纯文本内容",
@@ -260,6 +269,11 @@ func (f *fakePhone) run(ctx context.Context) {
 					return
 				}
 			}
+		case frame := <-f.outMain:
+			if err := f.sendMain(frame); err != nil {
+				f.fail(err)
+				return
+			}
 		case datagram := <-f.mediaIn:
 			if err := f.handleMediaDatagram(datagram); err != nil {
 				f.fail(err)
@@ -299,10 +313,28 @@ func (f *fakePhone) run(ctx context.Context) {
 	}
 }
 
+func (f *fakePhone) queueMain(frame []byte) error {
+	select {
+	case f.outMain <- frame:
+		return nil
+	default:
+		return errors.New("fake phone main queue full")
+	}
+}
+
 func (f *fakePhone) handleMainMessage(message []byte) error {
 	kind, body, err := decodeFrame(message)
 	if err != nil {
 		return fmt.Errorf("fake phone decode frame: %w", err)
+	}
+	if f.hook != nil {
+		handled, hookErr := f.hook(kind, append([]byte(nil), body...))
+		if hookErr != nil {
+			return hookErr
+		}
+		if handled {
+			return nil
+		}
 	}
 	switch kind {
 	case 0x09:
@@ -529,7 +561,11 @@ func (f *fakePhone) handleMainLogical(env logicalEnvelope) error {
 			return err
 		}
 		f.mainServiceSent = true
-		if !f.metadataSent && f.mode != fakePhoneServeFiles {
+		select {
+		case f.mainReady <- struct{}{}:
+		default:
+		}
+		if !f.metadataSent && f.mode != fakePhoneServeFiles && f.mode != fakePhoneNoClipboard {
 			f.metadataSent = true
 			payload, err := f.metadataPayload()
 			if err != nil {
@@ -549,6 +585,8 @@ func (f *fakePhone) handleMainLogical(env logicalEnvelope) error {
 
 func (f *fakePhone) metadataPayload() ([]byte, error) {
 	switch f.mode {
+	case fakePhoneNoClipboard:
+		return nil, nil
 	case fakePhoneInline:
 		return textPayload("手机内联文本", 9)
 	case fakePhoneFile:

@@ -59,6 +59,8 @@ type testSync struct {
 	files    [][]string
 	images   [][]byte
 	offerErr error
+	shares   []testShareCall
+	shareErr error
 }
 
 func newTestSync(opts lyra.Options) *testSync {

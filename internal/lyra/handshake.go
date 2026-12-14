@@ -174,6 +174,7 @@ type handshake struct {
 
 	peerType     uint64
 	havePeerInfo bool
+	peerCert     *x509.Certificate
 
 	shared       []byte
 	serverPublic []byte
@@ -184,8 +185,6 @@ type handshake struct {
 	sessionKey    []byte
 	authenticated bool
 	networkReady  bool
-
-	peerCert *x509.Certificate
 }
 
 func newHandshake(creds *credentials) (*handshake, error) {
@@ -404,6 +403,7 @@ func (h *handshake) clientFinished(logical, notify []byte) ([]byte, error) {
 	h.shared = shared
 	h.serverPublic = append([]byte(nil), suites.public...)
 	h.serverRandom = append([]byte(nil), suites.random...)
+	h.peerCert = peerCert
 	h.finishedSent = true
 	return encodeFrame(0x11, appendBytesField(nil, 2, appendBytesField(nil, 1, logicalBody)))
 }
@@ -902,7 +902,7 @@ func encodeService(name, pkg string, data []byte) ([]byte, error) {
 }
 
 // networkingProbe builds the encrypted 0x29 payload that advertises the
-// local device and its universalClipboard service.
+// local device and its universalClipboard and native Mi Share services.
 func (h *handshake) networkingProbe() ([]byte, error) {
 	if len(h.sessionKey) != 32 {
 		return nil, errors.New("lyra: networking probe before authentication")
@@ -922,20 +922,8 @@ func (h *handshake) networkingProbe() ([]byte, error) {
 	device = appendBytesField(device, 23, []byte(didHex))
 	device = appendIntegerField(device, 10, 5)
 
-	// Keep the phone-side universalClipboard service used for rich text
-	// pulls, and advertise the native file-transfer services exactly as the
-	// verified Rust client does so HyperOS opens the inbound file channel.
-	services := []struct {
-		name string
-		pkg  string
-		data []byte
-	}{
-		{"universalClipboard", "com.milink.service", []byte{0}},
-		{"miLyraShare", "com.xiaomi.hyperConnect", []byte{0, 0, 0, 0, 0, 0, 0, 1}},
-		{"miLyraShareTransfer", "com.xiaomi.hyperConnect", nil},
-	}
-	for _, entry := range services {
-		service, err := encodeService(entry.name, entry.pkg, entry.data)
+	for _, advertised := range localServices() {
+		service, err := encodeService(advertised.name, advertised.pkg, advertised.data)
 		if err != nil {
 			return nil, err
 		}

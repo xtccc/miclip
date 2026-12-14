@@ -77,6 +77,46 @@ type Status struct {
 	LastError string
 }
 
+// SharePhase is the state of one native Mi Share transfer.
+type SharePhase string
+
+const (
+	// ShareRequested: an incoming share request was authenticated and the
+	// channel is being negotiated.
+	ShareRequested SharePhase = "requested"
+	// ShareOffer: the phone's manifest was validated; Files lists names.
+	ShareOffer SharePhase = "offer"
+	// ShareReceiving: file bytes are arriving (Transferred/Total).
+	ShareReceiving SharePhase = "receiving"
+	// ShareWaiting: an outgoing manifest was sent; the phone must accept.
+	ShareWaiting SharePhase = "waiting"
+	// ShareSending: outgoing file bytes are being streamed.
+	ShareSending SharePhase = "sending"
+	// ShareFileDone: the phone confirmed one file was saved.
+	ShareFileDone SharePhase = "file_done"
+	// ShareCompleted: every file was verified; Files holds final paths.
+	ShareCompleted SharePhase = "completed"
+	// ShareFailed: the transfer ended with Err.
+	ShareFailed SharePhase = "failed"
+	// ShareCancelled: the transfer was cancelled by the user or connection.
+	ShareCancelled SharePhase = "cancelled"
+)
+
+// ShareEvent reports native Mi Share progress. It is delivered on arbitrary
+// goroutines, one event per significant transition; callbacks must not block.
+type ShareEvent struct {
+	TargetID    string
+	Direction   string // "in" = phone -> computer, "out" = computer -> phone
+	Phase       SharePhase
+	File        string
+	Files       []string
+	FileIndex   int
+	FileCount   int
+	Transferred uint64
+	Total       uint64
+	Err         error
+}
+
 // Options wires the protocol to the app. Callbacks may run on any goroutine and
 // must not block for long.
 type Options struct {
@@ -87,6 +127,9 @@ type Options struct {
 	// OnFiles receives local paths offered by the phone; the client downloads
 	// them into ReceiveDir first.
 	OnFiles func(paths []string)
+	// OnShare receives progress for native Mi Share transfers (both phone ->
+	// computer receipts and computer -> phone sends).
+	OnShare func(ShareEvent)
 	// OnStatus reports discovery and session changes.
 	OnStatus func(Status)
 	// Logf is optional; it receives one line per connection event.

@@ -147,12 +147,17 @@ func (s *session) routeFetchFrame(kind byte, body []byte) bool {
 			inbound.deliver(fetchMessage{kind: kind, body: copyBody()})
 			return true
 		}
+		// Only this job's slots are consumed so an active native share channel
+		// keeps its own control frames.
 		if job != nil {
-			select {
-			case job.in <- fetchMessage{kind: kind, body: copyBody()}:
-			default:
+			slot := body[0]
+			if slot == job.local || slot == uint8(job.peerLocal.Load()) {
+				select {
+				case job.in <- fetchMessage{kind: kind, body: copyBody()}:
+				default:
+				}
+				return true
 			}
-			return true
 		}
 	}
 	return false
