@@ -41,6 +41,14 @@ type Client struct {
 	lastErr string
 	running bool
 	wg      sync.WaitGroup
+
+	// cached is the endpoint cache loaded at Run start and injected once
+	// after the mDNS grace period. mdnsIDs records the devices a real mDNS
+	// answer already reported, so a cached record never shadows or duplicates
+	// them.
+	cached       []cachedEndpoint
+	cachePending bool
+	mdnsIDs      map[string]bool
 }
 
 type deviceState struct {
@@ -131,6 +139,9 @@ func (c *Client) Run(ctx context.Context) error {
 	c.creds = creds
 	c.devices = make(map[string]*deviceState)
 	c.lastErr = ""
+	c.cached = loadEndpointCache(c.opts.EndpointCachePath)
+	c.cachePending = len(c.cached) > 0
+	c.mdnsIDs = make(map[string]bool)
 	c.mu.Unlock()
 
 	c.wg.Add(1)
@@ -143,6 +154,11 @@ func (c *Client) Run(ctx context.Context) error {
 		defer c.wg.Done()
 		c.expireDevices(runCtx)
 	}()
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		c.cachedEndpointFallback(runCtx, cachedEndpointGrace)
+	}()
 
 	<-runCtx.Done()
 	c.wg.Wait()
@@ -150,6 +166,9 @@ func (c *Client) Run(ctx context.Context) error {
 	c.mu.Lock()
 	c.running = false
 	c.ctx = nil
+	c.cached = nil
+	c.cachePending = false
+	c.mdnsIDs = nil
 	c.mu.Unlock()
 	cancel()
 	return runCtx.Err()
@@ -276,6 +295,12 @@ func (c *Client) handleDiscovered(device discoveredDevice) {
 		c.mu.Unlock()
 		return
 	}
+	if device.cached && c.mdnsIDs[device.ID] {
+		// A real mDNS answer for this id arrived first: never let a stale
+		// cached endpoint overwrite it or start a duplicate session.
+		c.mu.Unlock()
+		return
+	}
 	runCtx := c.ctx
 
 	state := c.devices[device.ID]
@@ -287,15 +312,24 @@ func (c *Client) handleDiscovered(device discoveredDevice) {
 	}
 	debugLog := ""
 	if c.opts.DebugFrames {
-		debugLog = fmt.Sprintf("lyra: mDNS %s at %s", device.ID, device.displayAddress())
+		if device.cached {
+			debugLog = fmt.Sprintf("lyra: cached %s at %s", device.ID, device.displayAddress())
+		} else {
+			debugLog = fmt.Sprintf("lyra: mDNS %s at %s", device.ID, device.displayAddress())
+		}
 	}
-	state.lastSeen = time.Now()
 	onlineLog := ""
-	if !state.online {
-		state.online = true
-		changed = true
-		onlineLog = fmt.Sprintf("lyra: device %s online via mDNS", device.ID)
+	if !device.cached {
+		state.lastSeen = time.Now()
+		if !state.online {
+			state.online = true
+			changed = true
+			onlineLog = fmt.Sprintf("lyra: device %s online via mDNS", device.ID)
+		}
 	}
+	// A cached endpoint only starts a session; it proves nothing about
+	// presence. online stays false until the session authenticates through
+	// updateSessionState, or a real mDNS answer arrives for the device.
 	name := device.Model
 	if name == "" {
 		name = device.Host

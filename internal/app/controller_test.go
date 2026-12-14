@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -349,5 +350,43 @@ func TestControllerImportRust(t *testing.T) {
 	creds, err := c.ImportRust()
 	if err != nil || creds == nil {
 		t.Fatalf("ImportRust = %+v, %v", creds, err)
+	}
+}
+
+func TestControllerPassesEndpointCachePathToSync(t *testing.T) {
+	dir := t.TempDir()
+	got := make(chan lyra.Options, 1)
+	c := NewController(Options{
+		Dir:  dir,
+		Clip: newTestClip(),
+		Import: func(string) (*lyra.Credentials, error) {
+			return testCredentials(), nil
+		},
+		NewSync: func(opts lyra.Options) Sync {
+			select {
+			case got <- opts:
+			default:
+			}
+			return newTestSync(opts)
+		},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() { cancel(); _ = c.Close() }()
+	if err := c.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	var opts lyra.Options
+	select {
+	case opts = <-got:
+	case <-time.After(3 * time.Second):
+		t.Fatal("sync was not started")
+	}
+	want := filepath.Join(dir, "last-endpoints.json")
+	if opts.EndpointCachePath != want {
+		t.Fatalf("EndpointCachePath = %q, want %q", opts.EndpointCachePath, want)
+	}
+	if opts.EndpointCachePath != lyra.EndpointCachePath(dir) {
+		t.Fatalf("EndpointCachePath = %q, want lyra.EndpointCachePath(%q)", opts.EndpointCachePath, dir)
 	}
 }
