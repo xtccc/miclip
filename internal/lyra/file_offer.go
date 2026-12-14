@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"syscall"
 	"unicode"
 	"unicode/utf8"
 )
@@ -135,17 +134,11 @@ func fingerprintRegularFile(file *os.File) (fileFingerprint, error) {
 	if !m.Mode().IsRegular() {
 		return fileFingerprint{}, fmt.Errorf("%w: not a regular file", errClipboardOffer)
 	}
-	st, ok := m.Sys().(*syscall.Stat_t)
+	fp, ok := fingerprintFileInfo(m)
 	if !ok {
 		return fileFingerprint{}, fmt.Errorf("%w: unsupported file metadata", errClipboardOffer)
 	}
-	return fileFingerprint{
-		dev:       uint64(st.Dev),
-		ino:       uint64(st.Ino),
-		size:      m.Size(),
-		mtimeSec:  st.Mtim.Sec,
-		mtimeNsec: st.Mtim.Nsec,
-	}, nil
+	return fp, nil
 }
 
 type clipboardOfferSource struct {
@@ -185,8 +178,7 @@ func (s *clipboardOfferSource) check() error {
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("%w: path no longer names a regular file", errClipboardSourceGone)
 		}
-		st, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || uint64(st.Dev) != s.fp.dev || uint64(st.Ino) != s.fp.ino {
+		if !pathMatchesFingerprint(info, s.fp) {
 			return fmt.Errorf("%w: path was replaced", errClipboardSourceGone)
 		}
 	}
@@ -352,7 +344,7 @@ func newClipboardFilesOffer(paths []string, sequence uint8) (*clipboardOffer, er
 		if !validClipboardName(name) {
 			return fail(fmt.Errorf("%w: unsupported clipboard filename", errClipboardOffer))
 		}
-		file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+		file, err := openPinnedRegularFile(path)
 		if err != nil {
 			return fail(fmt.Errorf("%w: %v", errClipboardOffer, err))
 		}

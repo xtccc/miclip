@@ -20,14 +20,24 @@ Windows 10 (bridged VM, connected to two Xiaomi devices):
 
 - Bidirectional text clipboard between the PC and a Xiaomi phone/tablet on the
   same LAN (HyperOS / 小米互联).
+- Rich-text phone clipboard (Xiaomi Notes and similar): plain text is fetched
+  over the universalClipboard SDK channel automatically.
 - Local clipboard history: search, click to copy, delete one, clear all.
+- Local image clipboard: PNG images are captured, stored with preview and
+  dimensions, and can be written back to the system clipboard.
+- Copy files or images on the PC and paste them in compatible phone apps
+  (lazy offer plus SDK file channel, verified on a real device).
+- Sensitive clipboard filtering: content marked with
+  `x-kde-passwordManagerHint` is neither stored nor synced.
+- Cached LAN endpoints (`last-endpoints.json`) are reused at startup so a
+  sparse mDNS answer does not delay reconnecting.
 - One-time QR login with your Xiaomi account; credentials stay on this machine.
 - Can import an existing `mi-clip` login, so you do not have to scan again.
 - Tray icon, connection status, pause sync.
 - KDE Plasma: reads/writes through Klipper, so native Wayland copies work in
   the background. Wayland file lists (`text/uri-list`) are read through
   `ext-data-control`; X11 falls back to `xclip`.
-- Windows: text clipboard and history (no file lists yet).
+- Windows: text clipboard and history (no file lists or images yet).
 
 ## Download
 
@@ -88,8 +98,14 @@ The protocol notes live in [docs/protocol.md](docs/protocol.md).
 
 ## Limitations
 
-- Inline text is limited to 3072 bytes per item.
-- Wayland file copy is supported; directly copied image pixels are not yet.
+- Inline text is limited to 3072 bytes per item; longer rich content is fetched
+  through the SDK channel on demand.
+- Image clipboard only accepts PNG advertised on the system clipboard (32 MiB
+  limit); other formats are not converted. Images are not supported on Windows.
+- Sensitive clipboard filtering relies on the X11 `TARGETS` atom
+  `x-kde-passwordManagerHint`; it is inactive on pure Wayland without `DISPLAY`.
+- Native Mi Share file sharing (both directions) is still being validated and
+  is not part of this release.
 - The phone must be unlocked and the Xiaomi account must match for the first
   discovery.
 - This is an interoperability project, not an official Xiaomi client. HyperOS
