@@ -15,7 +15,7 @@ MiClip 用 Go + [MyGo](https://mygo.run) 原生 UI 编写：没有 WebView、没
 - 局域网内电脑与小米手机/平板双向同步文本（HyperOS / 小米互联）。
 - 本地剪贴板历史：搜索、点击复制、删除单条、清空。
 - 小米账号扫码登录一次，凭据保存在本机，之后复用。
-- 可导入 Rust 版 `mi-clip` 的登录态，老用户不用重新扫码。
+- 可导入已有 `mi-clip` 的登录态，不用重新扫码。
 - 托盘图标、连接状态、暂停同步。
 - KDE Plasma：通过 Klipper 读写，Wayland 原生复制在后台也能拿到；文件列表通过
   `ext-data-control` 读取，X11 回退 `xclip`。
@@ -41,8 +41,8 @@ GNOME）；Wayland 文件还需要 `wl-clipboard`。
 2. 用手机「小米互联」或系统相机扫描二维码，确认登录。
 3. 手机和电脑需在同一局域网，并登录同一个小米账号。
 
-如果之前用过 Rust 版 `mi-clip`，点「从 mi-clip 导入」即可复用
-`~/.local/share/mi-clip` 的登录态，直接开始同步。
+如需复用已有 `mi-clip` 的登录态，点「从 mi-clip 导入」即可读取
+`~/.local/share/mi-clip`，直接开始同步。
 
 ![MiClip 登录](docs/screenshots/login.png)
 
@@ -73,8 +73,7 @@ MiClip 实现了手机系统互联服务使用的局域网协议：
    AES-256-GCM，校验证书同属一个账号。
 4. **剪贴板** — `universalClipboard`（topic 2），单条最多 3072 字节 UTF-8。
 
-协议笔记见 [docs/protocol.md](docs/protocol.md)。参考实现是 MIT 协议的
-[mnhkahn/mi-clip](https://github.com/mnhkahn/mi-clip) 及其 Linux 移植。
+协议笔记见 [docs/protocol.md](docs/protocol.md)。
 
 ## 限制
 
@@ -91,6 +90,4 @@ MiClip 实现了手机系统互联服务使用的局域网协议：
 
 ## 许可
 
-MIT。协议实现参考 [mi-clip](https://github.com/mnhkahn/mi-clip)（mnhkahn）与
-[mi-clip-linux](https://github.com/LI8QIAO/mi-clip-linux)（LI8QIAO），见
-[LICENSE](LICENSE)。
+MIT。见 [LICENSE](LICENSE)。

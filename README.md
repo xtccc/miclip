@@ -18,8 +18,7 @@ Electron, a few MB binary.
   same LAN (HyperOS / 小米互联).
 - Local clipboard history: search, click to copy, delete one, clear all.
 - One-time QR login with your Xiaomi account; credentials stay on this machine.
-- Can import the login state of the Rust `mi-clip` client, so existing users do
-  not scan again.
+- Can import an existing `mi-clip` login, so you do not have to scan again.
 - Tray icon, connection status, pause sync.
 - KDE Plasma: reads/writes through Klipper, so native Wayland copies work in
   the background. Wayland file lists (`text/uri-list`) are read through
@@ -47,8 +46,8 @@ GNOME with an extension), and for Wayland files `wl-clipboard`.
 3. The phone and the PC must be on the same LAN and logged into the same Xiaomi
    account.
 
-If you already used the Rust `mi-clip` client, press **从 mi-clip 导入**; MiClip
-reuses `~/.local/share/mi-clip` and starts syncing immediately.
+To reuse an existing `mi-clip` login, press **从 mi-clip 导入**; MiClip reads
+`~/.local/share/mi-clip` and starts syncing immediately.
 
 ![MiClip login](docs/screenshots/login.png)
 
@@ -81,9 +80,7 @@ MiClip implements the same LAN protocol as the phone's system service:
 4. **Clipboard** — `universalClipboard` (topic 2) messages with up to 3072
    bytes of UTF-8 text.
 
-The protocol notes live in [docs/protocol.md](docs/protocol.md). The Rust
-implementation used as the reference is [mnhkahn/mi-clip](https://github.com/mnhkahn/mi-clip)
-(MIT) and its Linux port.
+The protocol notes live in [docs/protocol.md](docs/protocol.md).
 
 ## Limitations
 
@@ -103,6 +100,4 @@ your LAN unencrypted, and MiClip has no telemetry.
 
 ## License
 
-MIT. Protocol work derived from [mi-clip](https://github.com/mnhkahn/mi-clip)
-by mnhkahn and [mi-clip-linux](https://github.com/LI8QIAO/mi-clip-linux) by
-LI8QIAO; see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).
