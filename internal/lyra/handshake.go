@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -27,11 +28,33 @@ import (
 // Protocol constants. The HKDF salt is a protocol-wide constant shared by
 // every account and device; it is not a secret.
 const (
+	// deviceDisplayName is the fallback name when the OS host name cannot be
+	// read. The live host name is advertised so the phone's share sheet shows
+	// this Linux machine rather than a generic model label.
 	deviceDisplayName  = "Clip"
 	devicePlatform     = "Linux standalone"
 	deviceKindComputer = 14
 	peerKindPhone      = 1
 )
+
+// localDeviceName returns this machine's host name, falling back to "Clip"
+// when it is unavailable or unusable on the wire.
+func localDeviceName() string {
+	name, err := os.Hostname()
+	if err != nil {
+		return deviceDisplayName
+	}
+	name = strings.TrimSpace(name)
+	if name == "" || len(name) > 64 {
+		return deviceDisplayName
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return deviceDisplayName
+		}
+	}
+	return name
+}
 
 var hkdfSalt = []byte{
 	0x32, 0x9b, 0xfc, 0x53, 0x39, 0x36, 0x55, 0xd7,
@@ -226,7 +249,7 @@ func (h *handshake) requestFrame(now time.Time) ([]byte, error) {
 	info = appendIntegerField(info, 3, 1)
 	info = appendBytesField(info, 4, deviceID[:])
 	info = appendIntegerField(info, 5, deviceKindComputer)
-	info = appendBytesField(info, 6, []byte(deviceDisplayName))
+	info = appendBytesField(info, 6, []byte(localDeviceName()))
 	info = appendBytesField(info, 11, []byte(devicePlatform))
 	info = appendBytesField(info, 12, appendIntegerField(nil, 1, 1))
 
@@ -911,8 +934,9 @@ func (h *handshake) networkingProbe() ([]byte, error) {
 	accountHash := sha256.Sum256([]byte(h.creds.uid))
 	accountHex := strings.ToUpper(hex.EncodeToString(accountHash[:]))
 
-	device := appendBytesField(nil, 1, []byte(deviceDisplayName))
-	device = appendBytesField(device, 37, []byte(deviceDisplayName))
+	deviceName := localDeviceName()
+	device := appendBytesField(nil, 1, []byte(deviceName))
+	device = appendBytesField(device, 37, []byte(deviceName))
 	device = appendIntegerField(device, 2, deviceKindComputer)
 	device = appendBytesField(device, 3, []byte(didHex))
 	device = appendBytesField(device, 4, []byte(accountHex))
@@ -921,6 +945,7 @@ func (h *handshake) networkingProbe() ([]byte, error) {
 	device = appendIntegerField(device, 21, 128)
 	device = appendBytesField(device, 23, []byte(didHex))
 	device = appendIntegerField(device, 10, 5)
+	device = appendBytesField(device, 20, []byte(deviceName))
 
 	for _, advertised := range localServices() {
 		service, err := encodeService(advertised.name, advertised.pkg, advertised.data)

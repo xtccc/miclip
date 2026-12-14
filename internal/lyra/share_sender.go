@@ -650,7 +650,7 @@ func (t *outgoingShareTask) buildManifest() ([]byte, error) {
 	for _, f := range t.files {
 		files = append(files, outgoingShareFile{name: f.name, size: f.size, mime: f.mime})
 	}
-	return encodeShareRequest(deviceDisplayName, t.taskID, files)
+	return encodeShareRequest(localDeviceName(), t.taskID, files)
 }
 
 func (t *outgoingShareTask) announceStreams() error {
