@@ -86,6 +86,35 @@ func (s *session) shareSessionKey() (key []byte, creds *credentials, peerCert *x
 	return append([]byte(nil), s.key...), s.creds, s.peerCert, s.generation, true
 }
 
+// inboundShareSyncService extracts the requested service name from a
+// plaintext inbound logical Sync envelope without authenticating it.
+func inboundShareSyncService(raw []byte) string {
+	fields, err := parseFieldsLimit(raw, 4096)
+	if err != nil {
+		return ""
+	}
+	inner, err := shareUniqueBytesIn(fields, 5)
+	if err != nil {
+		return ""
+	}
+	if kind, _ := integerField(inner, 1); kind != logicalKindSync {
+		return ""
+	}
+	sync, ok := bytesField(inner, 6)
+	if !ok {
+		return ""
+	}
+	syncFields, err := parseFieldsLimit(sync, 4096)
+	if err != nil {
+		return ""
+	}
+	service, err := shareUniqueBytesIn(syncFields, 4)
+	if err != nil {
+		return ""
+	}
+	return string(service)
+}
+
 // routeShareFrame hands a frame that belongs to the active share task to it.
 // When no task is active it recognises a phone-initiated file-channel Sync
 // request (logical destination 0) and starts the inbound receiver.
@@ -127,6 +156,12 @@ func (s *session) routeShareFrame(kind byte, body []byte, h *handshake) bool {
 	// (logical field 2 == 0). Clipboard channel Sync replies carry the
 	// client's channel id there and belong to the rich fetch worker.
 	if destination, _ := integerField(raw, 2); destination != 0 {
+		return false
+	}
+	// Clipboard file channels (path A) use the same plaintext Sync shape but
+	// a different credential layout. Let the main handshake handle them
+	// before attempting native-share proof verification.
+	if isClipboardFileService(inboundShareSyncService(raw)) {
 		return false
 	}
 	incoming, err := decodeShareSyncIncoming(raw, h.sessionKey, h.peerCert, 0)
