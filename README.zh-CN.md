@@ -1,0 +1,96 @@
+# MiClip
+
+[English](README.md) · 中文
+
+小米「互联」跨设备剪贴板的原生桌面客户端。电脑复制，手机长按粘贴；手机复制，电脑直接
+Ctrl+V。手机端只用系统自带的小米互联，不装 App、不 root、不需要无障碍服务。
+
+MiClip 用 Go + [MyGo](https://mygo.run) 原生 UI 编写：没有 WebView、没有 Electron，
+一个几 MB 的单文件程序。
+
+![MiClip 历史窗口](docs/screenshots/main.png)
+
+## 功能
+
+- 局域网内电脑与小米手机/平板双向同步文本（HyperOS / 小米互联）。
+- 本地剪贴板历史：搜索、点击复制、删除单条、清空。
+- 小米账号扫码登录一次，凭据保存在本机，之后复用。
+- 可导入 Rust 版 `mi-clip` 的登录态，老用户不用重新扫码。
+- 托盘图标、连接状态、暂停同步。
+- KDE Plasma：通过 Klipper 读写，Wayland 原生复制在后台也能拿到；文件列表通过
+  `ext-data-control` 读取，X11 回退 `xclip`。
+- Windows：文本剪贴板与历史（暂不支持文件列表）。
+
+## 下载
+
+到 [Releases](https://github.com/xtccc/miclip/releases) 下载：
+
+| 平台 | 文件 |
+| --- | --- |
+| Debian / Ubuntu | `miclip_*_amd64.deb` |
+| Fedora / openSUSE | `miclip-*.x86_64.rpm` |
+| 通用 Linux | `miclip-*-linux-amd64.tar.gz`（内含 `install.sh`） |
+| Windows | `miclip-setup-*-amd64.exe` |
+
+Linux 运行要求：GTK 4.14+、支持 StatusNotifierItem 的托盘（KDE，或装了扩展的
+GNOME）；Wayland 文件还需要 `wl-clipboard`。
+
+## 首次使用
+
+1. 启动 MiClip。
+2. 用手机「小米互联」或系统相机扫描二维码，确认登录。
+3. 手机和电脑需在同一局域网，并登录同一个小米账号。
+
+如果之前用过 Rust 版 `mi-clip`，点「从 mi-clip 导入」即可复用
+`~/.local/share/mi-clip` 的登录态，直接开始同步。
+
+![MiClip 登录](docs/screenshots/login.png)
+
+## 从源码构建
+
+要求：Go 1.27+；运行原生 UI 需要 GTK 4.14+（编译只需要 Go）。
+
+```sh
+git clone https://github.com/xtccc/miclip.git
+cd miclip
+go tool mygo build            # 当前平台
+go tool mygo build -platform linux/amd64,windows/amd64
+go test ./...
+```
+
+`mygo build` 会把产物写到 `build/<os>-<arch>/`：Linux 的 `.deb`、`.rpm`、
+`.tar.gz`，Windows 的 NSIS 安装包 `.exe`（Linux 上需要安装 `nsis`、`rpm`、
+`dpkg`）。每个 `v*` 标签由 `.github/workflows/release.yml` 自动构建并发布。
+
+## 实现原理
+
+MiClip 实现了手机系统互联服务使用的局域网协议：
+
+1. **账号** — `sid=miconnect` 扫码登录，经 STS 换 `serviceToken`，再申请账号证书与
+   P-256 设备证书。
+2. **发现** — mDNS `_lyra-mdns._udp`，`AppData` TXT 里是设备信息。
+3. **传输** — UDP + 类 KCP 可靠层，再做 Lyra 握手：P-256 ECDH、HKDF-SHA256、
+   AES-256-GCM，校验证书同属一个账号。
+4. **剪贴板** — `universalClipboard`（topic 2），单条最多 3072 字节 UTF-8。
+
+协议笔记见 [docs/protocol.md](docs/protocol.md)。参考实现是 MIT 协议的
+[mnhkahn/mi-clip](https://github.com/mnhkahn/mi-clip) 及其 Linux 移植。
+
+## 限制
+
+- 单条内联文本最多 3072 字节。
+- 支持 Wayland 文件复制；直接复制图片像素暂不支持。
+- 首次发现需要手机解锁、账号一致。
+- 这是互操作性项目，不是小米官方客户端；HyperOS 升级可能导致失效。
+
+## 隐私
+
+凭据（serviceToken、证书、设备私钥）保存在
+`~/.config/MiClip/credentials.json`（Linux，权限 0600），Windows 上是
+`%APPDATA%\MiClip\credentials.json`。剪贴板内容只在局域网内加密传输，没有遥测。
+
+## 许可
+
+MIT。协议实现参考 [mi-clip](https://github.com/mnhkahn/mi-clip)（mnhkahn）与
+[mi-clip-linux](https://github.com/LI8QIAO/mi-clip-linux)（LI8QIAO），见
+[LICENSE](LICENSE)。

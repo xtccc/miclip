@@ -1,0 +1,833 @@
+package app
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/xtccc/miclip/internal/clip"
+	"github.com/xtccc/miclip/internal/lyra"
+	"github.com/xtccc/miclip/internal/store"
+)
+
+// ErrNotFound is returned when a history entry has already gone.
+var ErrNotFound = errors.New("记录不存在")
+
+// Options configures a Controller. Zero values give the real implementations:
+// the bbolt store, the platform clipboard and lyra.
+type Options struct {
+	// Dir holds credentials.json and the history database. Required.
+	Dir string
+	// RustDir is the mi-clip data directory ImportRust reads. Defaults to
+	// $XDG_DATA_HOME/mi-clip, or ~/.local/share/mi-clip.
+	RustDir string
+	// Store, when set, is used instead of calling OpenStore.
+	Store store.Store
+	// Clip, when set, is used instead of calling NewClip.
+	Clip clip.Backend
+
+	OpenStore func(dir string) (store.Store, error)
+	NewClip   func() clip.Backend
+	NewSync   func(lyra.Options) Sync
+	Login     func(ctx context.Context, dir string, onQR func(loginURL string, png []byte)) (*lyra.Credentials, error)
+	Import    func(dir string) (*lyra.Credentials, error)
+
+	// ReceiveDir is where files from the phone are downloaded.
+	ReceiveDir string
+	// HistoryLimit caps the entries kept in memory and shown in the UI.
+	// Defaults to 5000.
+	HistoryLimit int
+	// Logf receives one line per connection event. Defaults to log.Printf.
+	Logf func(format string, args ...any)
+	// Now defaults to time.Now.
+	Now func() time.Time
+}
+
+// Controller owns the history store, the local clipboard and the phone
+// connection. It is safe for concurrent use: methods may be called from the
+// UI thread and from protocol goroutines.
+type Controller struct {
+	opts Options
+
+	addMu sync.Mutex // serializes recording and persistence
+
+	mu         sync.Mutex
+	entries    []store.Entry
+	nextLocal  int64
+	store      store.Store
+	clip       clip.Backend
+	creds      *lyra.Credentials
+	status     lyra.Status
+	paused     bool
+	started    bool
+	closed     bool
+	ctx        context.Context
+	cancel     context.CancelFunc
+	syncClient Sync
+	syncCancel context.CancelFunc
+	syncGen    int
+	phoneCh    chan phoneEvent
+	listeners  []func(Event)
+}
+
+type phoneEvent struct {
+	gen   int
+	kind  int
+	text  string
+	files []string
+}
+
+const (
+	phoneText = iota
+	phoneFiles
+)
+
+// NewController returns a controller. Call Start before using it, after the
+// app is ready and its data directory exists.
+func NewController(opts Options) *Controller {
+	if opts.OpenStore == nil {
+		opts.OpenStore = store.Open
+	}
+	if opts.NewClip == nil {
+		opts.NewClip = clip.New
+	}
+	if opts.NewSync == nil {
+		opts.NewSync = func(o lyra.Options) Sync { return lyra.New(o) }
+	}
+	if opts.Login == nil {
+		opts.Login = lyra.Login
+	}
+	if opts.Import == nil {
+		opts.Import = lyra.ImportRust
+	}
+	if opts.RustDir == "" {
+		opts.RustDir = DefaultRustDir()
+	}
+	if opts.Logf == nil {
+		opts.Logf = log.Printf
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	if opts.HistoryLimit <= 0 {
+		opts.HistoryLimit = 5000
+	}
+	c := &Controller{opts: opts, nextLocal: -1, store: opts.Store, clip: opts.Clip}
+	return c
+}
+
+// DefaultRustDir is where the mi-clip Rust daemon keeps its session and
+// device keys, which ImportRust converts.
+func DefaultRustDir() string {
+	if dir := os.Getenv("XDG_DATA_HOME"); dir != "" {
+		return filepath.Join(dir, "mi-clip")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".local", "share", "mi-clip")
+}
+
+// Start loads history, starts watching the clipboard and connects to the
+// phone when credentials exist. A failure to open the store falls back to an
+// in-memory history; a failure to connect leaves the UI usable with the
+// reason in Status. The errors are returned for logging, not for the UI.
+func (c *Controller) Start(ctx context.Context) error {
+	c.mu.Lock()
+	if c.started || c.closed {
+		c.mu.Unlock()
+		return nil
+	}
+	c.started = true
+	c.ctx, c.cancel = context.WithCancel(ctx)
+	runCtx := c.ctx
+	c.mu.Unlock()
+
+	var errs []error
+	if err := c.ensureStore(); err != nil {
+		errs = append(errs, fmt.Errorf("历史存储不可用，记录只保存在内存中：%w", err))
+		c.setError(errs[len(errs)-1])
+	}
+	if err := c.loadHistory(); err != nil {
+		errs = append(errs, err)
+		c.setError(err)
+	}
+
+	c.mu.Lock()
+	c.phoneCh = make(chan phoneEvent, 64)
+	ch := c.phoneCh
+	c.mu.Unlock()
+	go c.pumpPhone(runCtx, ch)
+
+	creds, importErr := c.loadOrImportCredentials()
+	if importErr != nil {
+		errs = append(errs, importErr)
+		c.setError(importErr)
+	}
+	c.mu.Lock()
+	c.creds = creds
+	c.mu.Unlock()
+	if creds != nil {
+		c.startSync(creds)
+	}
+
+	// The platform clipboard may take a moment to reach Klipper or a
+	// Wayland data-control; it runs on its own goroutine so the window and
+	// login prompt appear at once. Failures land in Status.
+	go func() {
+		if err := c.startClipboard(runCtx); err != nil {
+			c.setError(err)
+		}
+	}()
+
+	c.emit(Event{Kind: EventRefresh})
+	return errors.Join(errs...)
+}
+
+func (c *Controller) ensureStore() error {
+	c.mu.Lock()
+	st := c.store
+	c.mu.Unlock()
+	if st != nil {
+		return nil
+	}
+	st, err := c.opts.OpenStore(c.opts.Dir)
+	if err != nil || st == nil {
+		if err == nil {
+			err = errors.New("存储实现返回空值")
+		}
+		st = NewMemoryStore()
+		c.mu.Lock()
+		c.store = st
+		c.mu.Unlock()
+		return err
+	}
+	c.mu.Lock()
+	c.store = st
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *Controller) loadHistory() error {
+	c.mu.Lock()
+	st := c.store
+	c.mu.Unlock()
+	if st == nil {
+		return nil
+	}
+	entries, err := st.List("", c.opts.HistoryLimit)
+	if err != nil {
+		return fmt.Errorf("读取历史失败：%w", err)
+	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		return entries[i].Created.After(entries[j].Created)
+	})
+	c.mu.Lock()
+	c.entries = entries
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *Controller) loadOrImportCredentials() (*lyra.Credentials, error) {
+	path := lyra.CredentialsPath(c.opts.Dir)
+	creds, err := lyra.LoadCredentials(path)
+	if err == nil {
+		return creds, nil
+	}
+	imported, importErr := c.opts.Import(c.opts.RustDir)
+	if importErr == nil && imported != nil {
+		if saveErr := lyra.SaveCredentials(path, imported); saveErr != nil {
+			return imported, fmt.Errorf("导入凭据成功，但保存失败：%w", saveErr)
+		}
+		if c.opts.Logf != nil {
+			c.opts.Logf("imported mi-clip credentials from %s", c.opts.RustDir)
+		}
+		return imported, nil
+	}
+	// A missing credentials file is the normal first run, not an error.
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return nil, fmt.Errorf("读取凭据失败：%w", err)
+}
+
+func (c *Controller) startClipboard(ctx context.Context) error {
+	c.mu.Lock()
+	backend := c.clip
+	c.mu.Unlock()
+	if backend == nil {
+		backend = c.opts.NewClip()
+		c.mu.Lock()
+		c.clip = backend
+		c.mu.Unlock()
+	}
+	if backend == nil {
+		return errors.New("剪贴板不可用：没有后端")
+	}
+	ch, err := backend.Start(ctx)
+	if err != nil {
+		return fmt.Errorf("剪贴板不可用：%w", err)
+	}
+	if ch == nil {
+		return errors.New("剪贴板不可用：后端没有返回事件")
+	}
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case content, ok := <-ch:
+				if !ok {
+					return
+				}
+				c.acceptLocal(content)
+			}
+		}
+	}()
+	return nil
+}
+
+func (c *Controller) acceptLocal(content clip.Content) {
+	if isEmptyContent(content) {
+		return
+	}
+	if !c.addContent(content, "local") {
+		return
+	}
+	c.emit(Event{Kind: EventRefresh})
+	if content.Kind == clip.KindText && !c.Paused() {
+		c.sendText(content.Text)
+	}
+}
+
+func (c *Controller) sendText(text string) {
+	c.mu.Lock()
+	client, base := c.syncClient, c.ctx
+	c.mu.Unlock()
+	if client == nil || base == nil || text == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(base, 5*time.Second)
+	defer cancel()
+	if err := client.SendText(ctx, text); err != nil {
+		c.setError(fmt.Errorf("发送到手机失败：%w", err))
+	}
+}
+
+func (c *Controller) pumpPhone(ctx context.Context, ch <-chan phoneEvent) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev, ok := <-ch:
+			if !ok {
+				return
+			}
+			c.acceptPhone(ev)
+		}
+	}
+}
+
+func (c *Controller) enqueuePhone(ev phoneEvent) {
+	c.mu.Lock()
+	ch := c.phoneCh
+	c.mu.Unlock()
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- ev:
+	default:
+		c.logf("phone queue full, dropping event")
+	}
+}
+
+func (c *Controller) acceptPhone(ev phoneEvent) {
+	c.mu.Lock()
+	paused, base, gen := c.paused, c.ctx, c.syncGen
+	c.mu.Unlock()
+	if paused || base == nil || ev.gen != gen {
+		return
+	}
+	var content clip.Content
+	switch ev.kind {
+	case phoneText:
+		content = clip.Content{Kind: clip.KindText, Text: ev.text}
+	case phoneFiles:
+		content = clip.Content{Kind: clip.KindFiles, Files: ev.files}
+	default:
+		return
+	}
+	if isEmptyContent(content) {
+		return
+	}
+	if err := c.writeClipboard(base, content); err != nil {
+		c.setError(fmt.Errorf("写入剪贴板失败：%w", err))
+	}
+	if !c.addContent(content, "phone") {
+		return
+	}
+	if ev.kind == phoneText {
+		c.emit(Event{Kind: EventIncomingText, Text: ev.text, Source: "phone"})
+		return
+	}
+	c.emit(Event{Kind: EventRefresh})
+}
+
+func (c *Controller) writeClipboard(base context.Context, content clip.Content) error {
+	c.mu.Lock()
+	backend := c.clip
+	c.mu.Unlock()
+	if backend == nil {
+		return errors.New("没有剪贴板后端")
+	}
+	ctx, cancel := context.WithTimeout(base, 3*time.Second)
+	defer cancel()
+	return backend.Write(ctx, content)
+}
+
+// addContent records content in memory and the store, dropping a repeat of
+// the newest entry. It reports whether a new row was added.
+func (c *Controller) addContent(content clip.Content, source string) bool {
+	hash := contentHash(content)
+	now := c.opts.Now()
+	entry := store.Entry{
+		Kind:    store.Kind(content.Kind),
+		Text:    content.Text,
+		Files:   append([]string(nil), content.Files...),
+		Blob:    append([]byte(nil), content.PNG...),
+		Preview: previewOf(content),
+		Source:  source,
+		Hash:    hash,
+		Created: now,
+	}
+
+	c.addMu.Lock()
+	defer c.addMu.Unlock()
+
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return false
+	}
+	if len(c.entries) > 0 {
+		last := c.entries[0]
+		if last.Hash == hash && last.Kind == entry.Kind {
+			c.mu.Unlock()
+			return false
+		}
+	}
+	st := c.store
+	c.mu.Unlock()
+
+	var addErr error
+	if st != nil {
+		id, err := st.Add(entry)
+		if err != nil {
+			addErr = err
+		} else if id > 0 {
+			entry.ID = id
+		}
+	}
+	c.mu.Lock()
+	if entry.ID == 0 {
+		entry.ID = c.nextLocal
+		c.nextLocal--
+	}
+	c.entries = append(c.entries, store.Entry{})
+	copy(c.entries[1:], c.entries[:len(c.entries)-1])
+	c.entries[0] = entry
+	if len(c.entries) > c.opts.HistoryLimit {
+		c.entries = c.entries[:c.opts.HistoryLimit]
+	}
+	c.mu.Unlock()
+
+	if addErr != nil {
+		c.setError(fmt.Errorf("保存历史失败：%w", addErr))
+	}
+	return true
+}
+
+// Entries returns the newest-first history matching query, filtered in
+// memory so the UI can search without touching the database.
+func (c *Controller) Entries(query string) []store.Entry {
+	c.mu.Lock()
+	entries := append([]store.Entry(nil), c.entries...)
+	c.mu.Unlock()
+	return FilterEntries(entries, query)
+}
+
+// Copy puts a history entry on the system clipboard.
+func (c *Controller) Copy(id int64) error {
+	c.mu.Lock()
+	var found store.Entry
+	ok := false
+	for _, e := range c.entries {
+		if e.ID == id {
+			found, ok = e, true
+			break
+		}
+	}
+	base := c.ctx
+	c.mu.Unlock()
+	if !ok {
+		return ErrNotFound
+	}
+	if base == nil {
+		base = context.Background()
+	}
+	content, err := contentOf(found)
+	if err != nil {
+		return err
+	}
+	if err := c.writeClipboard(base, content); err != nil {
+		c.setError(fmt.Errorf("复制失败：%w", err))
+		return err
+	}
+	return nil
+}
+
+// Delete removes one entry from memory first and the store after, putting
+// it back if saving fails.
+func (c *Controller) Delete(id int64) error {
+	c.addMu.Lock()
+	defer c.addMu.Unlock()
+
+	c.mu.Lock()
+	idx := -1
+	for i, e := range c.entries {
+		if e.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		c.mu.Unlock()
+		return ErrNotFound
+	}
+	removed := c.entries[idx]
+	c.entries = append(c.entries[:idx], c.entries[idx+1:]...)
+	st := c.store
+	c.mu.Unlock()
+
+	if st != nil && removed.ID > 0 {
+		if err := st.Delete(id); err != nil {
+			c.mu.Lock()
+			c.insertLocked(removed)
+			c.mu.Unlock()
+			err = fmt.Errorf("删除失败：%w", err)
+			c.setError(err)
+			return err
+		}
+	}
+	c.emit(Event{Kind: EventRefresh})
+	return nil
+}
+
+// Clear removes every entry, restoring them if the store cannot be cleared.
+func (c *Controller) Clear() error {
+	c.addMu.Lock()
+	defer c.addMu.Unlock()
+
+	c.mu.Lock()
+	old := c.entries
+	st := c.store
+	c.entries = nil
+	c.mu.Unlock()
+
+	if st != nil {
+		if err := st.Clear(); err != nil {
+			c.mu.Lock()
+			c.entries = old
+			c.mu.Unlock()
+			err = fmt.Errorf("清空失败：%w", err)
+			c.setError(err)
+			return err
+		}
+	}
+	c.emit(Event{Kind: EventRefresh})
+	return nil
+}
+
+func (c *Controller) insertLocked(e store.Entry) {
+	for i := range c.entries {
+		if c.entries[i].Created.Before(e.Created) {
+			c.entries = append(c.entries, store.Entry{})
+			copy(c.entries[i+1:], c.entries[i:])
+			c.entries[i] = e
+			return
+		}
+	}
+	c.entries = append(c.entries, e)
+}
+
+// TogglePause pauses or resumes syncing and reports the new state. Local
+// history keeps recording while paused; clipboard contents no longer travel.
+func (c *Controller) TogglePause() bool {
+	c.mu.Lock()
+	c.paused = !c.paused
+	paused := c.paused
+	c.mu.Unlock()
+	c.emit(Event{Kind: EventRefresh})
+	return paused
+}
+
+func (c *Controller) Paused() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.paused
+}
+
+func (c *Controller) LoggedIn() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.creds != nil
+}
+
+func (c *Controller) Status() lyra.Status {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	st := c.status
+	st.Devices = append([]lyra.Device(nil), c.status.Devices...)
+	return st
+}
+
+// Login runs the QR flow and, on success, saves the credentials and starts
+// or restarts the phone connection.
+func (c *Controller) Login(ctx context.Context, onQR func(loginURL string, png []byte)) (*lyra.Credentials, error) {
+	creds, err := c.opts.Login(ctx, c.opts.Dir, onQR)
+	if err != nil {
+		return nil, err
+	}
+	if creds == nil {
+		return nil, errors.New("登录没有返回凭据")
+	}
+	return creds, c.useCredentials(creds)
+}
+
+// ImportRust converts the existing mi-clip login and starts syncing with it.
+func (c *Controller) ImportRust() (*lyra.Credentials, error) {
+	creds, err := c.opts.Import(c.opts.RustDir)
+	if err != nil {
+		return nil, err
+	}
+	if creds == nil {
+		return nil, errors.New("导入没有返回凭据")
+	}
+	return creds, c.useCredentials(creds)
+}
+
+func (c *Controller) useCredentials(creds *lyra.Credentials) error {
+	c.mu.Lock()
+	c.creds = creds
+	c.mu.Unlock()
+
+	var saveErr error
+	if c.opts.Dir != "" {
+		saveErr = lyra.SaveCredentials(lyra.CredentialsPath(c.opts.Dir), creds)
+		if saveErr != nil {
+			saveErr = fmt.Errorf("保存凭据失败：%w", saveErr)
+			c.setError(saveErr)
+		}
+	}
+	c.startSync(creds)
+	c.emit(Event{Kind: EventRefresh})
+	return saveErr
+}
+
+func (c *Controller) startSync(creds *lyra.Credentials) {
+	if creds == nil {
+		return
+	}
+	c.mu.Lock()
+	if c.ctx == nil || c.closed {
+		c.mu.Unlock()
+		return
+	}
+	if c.syncCancel != nil {
+		c.syncCancel()
+	}
+	c.syncGen++
+	gen := c.syncGen
+	c.syncClient = nil
+	ctx, cancel := context.WithCancel(c.ctx)
+	c.syncCancel = cancel
+	c.mu.Unlock()
+	go c.runSync(ctx, creds, gen)
+}
+
+func (c *Controller) runSync(ctx context.Context, creds *lyra.Credentials, gen int) {
+	defer func() {
+		c.mu.Lock()
+		if c.syncGen == gen {
+			c.syncCancel = nil
+		}
+		c.mu.Unlock()
+	}()
+	backoff := 2 * time.Second
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		client := c.opts.NewSync(lyra.Options{
+			Credentials: creds,
+			OnText: func(text string) {
+				c.enqueuePhone(phoneEvent{gen: gen, kind: phoneText, text: text})
+			},
+			OnFiles: func(paths []string) {
+				c.enqueuePhone(phoneEvent{gen: gen, kind: phoneFiles, files: append([]string(nil), paths...)})
+			},
+			OnStatus:   func(st lyra.Status) { c.onStatus(gen, st) },
+			Logf:       c.opts.Logf,
+			ReceiveDir: c.opts.ReceiveDir,
+		})
+		c.mu.Lock()
+		if c.syncGen != gen || ctx.Err() != nil {
+			c.mu.Unlock()
+			return
+		}
+		c.syncClient = client
+		c.mu.Unlock()
+
+		err := client.Run(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		c.mu.Lock()
+		if c.syncGen == gen {
+			c.syncClient = nil
+			c.status.Devices = nil
+		}
+		c.mu.Unlock()
+		if err == nil {
+			err = errors.New("连接已结束")
+		}
+		c.setError(fmt.Errorf("同步不可用：%w", err))
+		select {
+		case <-time.After(backoff):
+		case <-ctx.Done():
+			return
+		}
+		if backoff < 30*time.Second {
+			backoff *= 2
+		}
+	}
+}
+
+func (c *Controller) onStatus(gen int, st lyra.Status) {
+	c.mu.Lock()
+	if c.syncGen == gen {
+		c.status = st
+	}
+	c.mu.Unlock()
+	c.emit(Event{Kind: EventRefresh})
+}
+
+// Subscribe adds a listener for controller changes. It is called on the
+// goroutine that made the change, so the listener must not block; the UI
+// posts to the main thread.
+func (c *Controller) Subscribe(fn func(Event)) {
+	if fn == nil {
+		return
+	}
+	c.mu.Lock()
+	c.listeners = append(c.listeners, fn)
+	c.mu.Unlock()
+}
+
+func (c *Controller) emit(ev Event) {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	listeners := append([]func(Event){}, c.listeners...)
+	c.mu.Unlock()
+	for _, fn := range listeners {
+		fn(ev)
+	}
+}
+
+func (c *Controller) setError(err error) {
+	if err == nil {
+		return
+	}
+	c.mu.Lock()
+	c.status.LastError = err.Error()
+	c.mu.Unlock()
+	c.emit(Event{Kind: EventRefresh})
+}
+
+func (c *Controller) logf(format string, args ...any) {
+	if c.opts.Logf != nil {
+		c.opts.Logf(format, args...)
+	}
+}
+
+// Close stops syncing and watching the clipboard and closes the store.
+func (c *Controller) Close() error {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil
+	}
+	c.closed = true
+	cancel := c.cancel
+	syncCancel := c.syncCancel
+	st := c.store
+	c.mu.Unlock()
+
+	if syncCancel != nil {
+		syncCancel()
+	}
+	if cancel != nil {
+		cancel()
+	}
+	c.addMu.Lock()
+	defer c.addMu.Unlock()
+	if st != nil {
+		return st.Close()
+	}
+	return nil
+}
+
+func contentOf(e store.Entry) (clip.Content, error) {
+	switch e.Kind {
+	case store.KindText:
+		return clip.Content{Kind: clip.KindText, Text: e.Text}, nil
+	case store.KindFiles:
+		return clip.Content{Kind: clip.KindFiles, Files: e.Files}, nil
+	case store.KindImage:
+		return clip.Content{Kind: clip.KindImage, PNG: e.Blob}, nil
+	}
+	return clip.Content{}, fmt.Errorf("未知的记录类型 %q", e.Kind)
+}
+
+func contentHash(c clip.Content) [32]byte {
+	h := sha256.New()
+	fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s", c.Kind, c.Text, strings.Join(c.Files, "\x00"), c.PNG)
+	var sum [32]byte
+	copy(sum[:], h.Sum(nil))
+	return sum
+}
+
+func isEmptyContent(c clip.Content) bool {
+	switch c.Kind {
+	case clip.KindText:
+		return c.Text == ""
+	case clip.KindFiles:
+		return len(c.Files) == 0
+	case clip.KindImage:
+		return len(c.PNG) == 0
+	}
+	return true
+}

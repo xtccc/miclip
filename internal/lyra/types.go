@@ -1,0 +1,91 @@
+// Package lyra implements the Xiaomi HyperConnect (Lyra) clipboard protocol.
+//
+// The wire format and credential flow are documented in ../../docs/protocol.md.
+package lyra
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+)
+
+// Credentials is everything needed to talk to the phone without scanning again.
+// It is the Go equivalent of the Rust client's session.json + device/ directory.
+type Credentials struct {
+	UserID       string `json:"userId"`
+	CUserID      string `json:"cUserId"`
+	SSecurity    string `json:"ssecurity"`
+	ServiceToken string `json:"serviceToken"`
+
+	// DID is the four-byte device id, base64url without padding.
+	DID string `json:"did"`
+	// PrivateKey is the P-256 device key, base64 (32 bytes).
+	PrivateKey string `json:"privateKey"`
+
+	AccountCert string `json:"accountCert"`
+	DeviceCert  string `json:"deviceCert"`
+}
+
+// CredentialsPath is where the Go client keeps its account state.
+func CredentialsPath(dir string) string {
+	return filepath.Join(dir, "credentials.json")
+}
+
+func LoadCredentials(path string) (*Credentials, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var c Credentials
+	if err := json.Unmarshal(data, &c); err != nil {
+		return nil, err
+	}
+	if c.UserID == "" || c.ServiceToken == "" || c.PrivateKey == "" {
+		return nil, os.ErrInvalid
+	}
+	return &c, nil
+}
+
+func SaveCredentials(path string, c *Credentials) error {
+	data, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o600)
+}
+
+// Device is one phone or tablet discovered on the LAN.
+type Device struct {
+	ID        string
+	Name      string
+	Model     string
+	Address   string
+	Connected bool
+}
+
+// Status is what the UI shows about the sync engine.
+type Status struct {
+	Devices   []Device
+	LastError string
+}
+
+// Options wires the protocol to the app. Callbacks may run on any goroutine and
+// must not block for long.
+type Options struct {
+	Credentials *Credentials
+
+	// OnText receives text copied on the phone (already decrypted).
+	OnText func(text string)
+	// OnFiles receives local paths offered by the phone; the client downloads
+	// them into ReceiveDir first.
+	OnFiles func(paths []string)
+	// OnStatus reports discovery and session changes.
+	OnStatus func(Status)
+	// Logf is optional; it receives one line per connection event.
+	Logf func(format string, args ...any)
+	// ReceiveDir receives files shared by the phone. Defaults to ~/Downloads.
+	ReceiveDir string
+}

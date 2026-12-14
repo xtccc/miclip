@@ -1,0 +1,20 @@
+{
+  "name": "MiClip",
+  "slug": "miclip",
+  "identifier": "dev.xtccc.miclip",
+  "version": "0.1.0",
+  "copyright": "© 2026 xtccc",
+  "license": "MIT",
+  "out": "build",
+  "windows": { "displayName": "MiClip" },
+  "linux": {
+    "maintainer": "xtccc <small_parking@outlook.com>",
+    "comment": "Xiaomi HyperConnect clipboard and history",
+    "categories": ["Utility"],
+    "webview": false,
+    "command": "miclip",
+    "formats": ["deb", "rpm", "pkgbuild"]
+  },
+  "ios": { "minimumSystemVersion": "17.0" },
+  "android": { "minSdk": 26 }
+}

@@ -1,0 +1,54 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nsis rpm
+
+      - name: Check version matches the tag
+        run: |
+          want="v$(jq -r .version mygo.json)"
+          if [ "$want" != "$GITHUB_REF_NAME" ]; then
+            echo "tag $GITHUB_REF_NAME does not match mygo.json version $want" >&2
+            exit 1
+          fi
+
+      - name: Test
+        run: go test ./...
+
+      - name: Build Linux (deb, rpm, tar.gz)
+        run: go tool mygo build -platform linux/amd64,linux/arm64
+
+      - name: Build Windows (exe + NSIS setup)
+        run: go tool mygo build -platform windows/amd64
+
+      - name: List artifacts
+        run: find build -maxdepth 3 -type f | sort
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            build/*/*.tar.gz
+            build/*/*.deb
+            build/*/*.rpm
+            build/*/*-setup-*.exe
+            build/*/miclip.exe

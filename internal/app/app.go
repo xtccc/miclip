@@ -1,0 +1,223 @@
+package app
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/xtccc/miclip/internal/store"
+)
+
+// App is the native UI's state: signals the views follow and the controller
+// they act through. Create it once, before opening the windows.
+type App struct {
+	ctrl Service
+
+	query       *ui.Signal[string]
+	entries     *ui.Signal[[]store.Entry]
+	paused      *ui.Signal[bool]
+	online      *ui.Signal[int]
+	loggedIn    *ui.Signal[bool]
+	starting    *ui.Signal[bool]
+	lastError   *ui.Signal[string]
+	deviceNames *ui.Signal[string]
+	now         *ui.Signal[time.Time]
+
+	confirmClear *ui.Signal[bool]
+
+	// Login window state.
+	loginStatus *ui.Signal[string]
+	loginURL    *ui.Signal[string]
+	loginHasQR  *ui.Signal[bool]
+	loginError  *ui.Signal[string]
+	loginBusy   *ui.Signal[bool]
+
+	loginCancel context.CancelFunc
+	loginGen    int
+	qrBitmap    *ui.Bitmap
+
+	baseCtx context.Context
+	post    func(func())
+	mainCtx *ui.Context
+
+	subscribed bool
+
+	// OnOpenLogin shows or focuses the login window. OnCloseLogin closes it
+	// and shows the main window.
+	OnOpenLogin  func()
+	OnCloseLogin func()
+	// OnPauseChanged lets the tray update its menu.
+	OnPauseChanged func(paused bool)
+	// OnNotify shows a desktop notification (main thread).
+	OnNotify func(title, body string)
+	// OnQuit quits the app from Cmd/Ctrl+Q.
+	OnQuit func()
+	// Focused reports whether the main window has keyboard focus, for
+	// deciding whether an arriving text deserves a notification.
+	Focused func() bool
+}
+
+// NewApp returns the UI state for a controller.
+func NewApp(ctrl Service) *App {
+	return &App{
+		ctrl:         ctrl,
+		query:        ui.NewSignal(""),
+		entries:      ui.NewSignalFunc[[]store.Entry](nil, nil),
+		paused:       ui.NewSignal(false),
+		online:       ui.NewSignal(0),
+		loggedIn:     ui.NewSignal(false),
+		starting:     ui.NewSignal(true),
+		lastError:    ui.NewSignal(""),
+		deviceNames:  ui.NewSignal(""),
+		now:          ui.NewSignal(time.Now()),
+		confirmClear: ui.NewSignal(false),
+		loginStatus:  ui.NewSignal("正在获取登录二维码…"),
+		loginURL:     ui.NewSignal(""),
+		loginHasQR:   ui.NewSignal(false),
+		loginError:   ui.NewSignal(""),
+		loginBusy:    ui.NewSignal(true),
+	}
+}
+
+// SetContext is the lifetime context login runs under. Call before opening
+// windows.
+func (a *App) SetContext(ctx context.Context) {
+	a.baseCtx = ctx
+}
+
+// Bind connects the app to a window and subscribes to controller changes.
+// post runs fn on the UI thread (Window.Update). Call before Start.
+func (a *App) Bind(post func(func())) {
+	if post != nil {
+		a.post = post
+	}
+	if a.subscribed || a.ctrl == nil {
+		return
+	}
+	a.subscribed = true
+	a.ctrl.Subscribe(func(ev Event) {
+		a.dispatch(func() { a.handleEvent(ev) })
+	})
+}
+
+func (a *App) dispatch(fn func()) {
+	if a.post != nil {
+		a.post(fn)
+		return
+	}
+	fn()
+}
+
+func (a *App) handleEvent(ev Event) {
+	if ev.Kind == EventIncomingText && a.OnNotify != nil {
+		if a.Focused == nil || !a.Focused() {
+			a.OnNotify("来自手机", notifyBody(ev.Text))
+		}
+	}
+	a.Refresh()
+}
+
+// Refresh reloads every signal from the controller. Call it on the UI
+// thread; controller events already arrive there through Bind.
+func (a *App) Refresh() {
+	if a.ctrl == nil {
+		return
+	}
+	a.entries.Set(a.ctrl.Entries(""))
+	a.paused.Set(a.ctrl.Paused())
+	a.loggedIn.Set(a.ctrl.LoggedIn())
+	st := a.ctrl.Status()
+	online := 0
+	names := make([]string, 0, len(st.Devices))
+	for _, d := range st.Devices {
+		if d.Connected {
+			online++
+			if d.Name != "" {
+				names = append(names, d.Name)
+			}
+		}
+	}
+	a.online.Set(online)
+	a.deviceNames.Set(strings.Join(names, "、"))
+	a.lastError.Set(st.LastError)
+}
+
+// MarkStarted stops the "starting" state after Start returned.
+func (a *App) MarkStarted() {
+	a.starting.Set(false)
+}
+
+// SetNow moves the clock rows use for relative times.
+func (a *App) SetNow(t time.Time) {
+	a.now.Set(t)
+}
+
+// SyncPaused reports the pause state the tray menu should show.
+func (a *App) SyncPaused() bool {
+	return a.paused.Peek()
+}
+
+// TogglePause pauses or resumes syncing from the toolbar or the tray.
+func (a *App) TogglePause() {
+	if a.ctrl == nil {
+		return
+	}
+	paused := a.ctrl.TogglePause()
+	a.paused.Set(paused)
+	a.Refresh()
+	if a.OnPauseChanged != nil {
+		a.OnPauseChanged(paused)
+	}
+	if a.mainCtx != nil {
+		if paused {
+			a.mainCtx.Toast("已暂停同步")
+		} else {
+			a.mainCtx.Toast("已恢复同步")
+		}
+	}
+}
+
+// Errors exposes the current error text, for tests.
+func (a *App) Errors() string {
+	return a.lastError.Peek()
+}
+
+// toast shows a message in the main window, on the UI thread.
+func (a *App) toast(message string) {
+	if a.mainCtx != nil {
+		a.mainCtx.Toast(message)
+		return
+	}
+	if c := ui.Current(); c != nil {
+		c.Toast(message)
+	}
+}
+
+// runAction runs store or clipboard work off the UI thread, then reports the
+// result on it. Without a bound window (view tests) it runs inline so the
+// test sees the result at once.
+func (a *App) runAction(op func() error, failure, success string) {
+	if a.ctrl == nil || op == nil {
+		return
+	}
+	finish := func(err error) {
+		if err != nil {
+			a.lastError.Set(err.Error())
+			a.Refresh()
+			a.toast(failure)
+			return
+		}
+		a.Refresh()
+		a.toast(success)
+	}
+	if a.post == nil {
+		finish(op())
+		return
+	}
+	go func() {
+		err := op()
+		a.post(func() { finish(err) })
+	}()
+}

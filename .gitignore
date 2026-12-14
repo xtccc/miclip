@@ -1,0 +1,8 @@
+/build/
+/.mygo/
+mygo_windows_*.syso
+*.pem
+credentials.json
+history.db
+/client
+/miclip

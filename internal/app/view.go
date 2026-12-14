@@ -1,0 +1,314 @@
+package app
+
+import (
+	"fmt"
+	"strings"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"github.com/xtccc/miclip/internal/store"
+)
+
+var (
+	appRootStyle = s.Of(
+		s.Width(s.Fill), s.Height(s.Fill), s.Direction(s.Vertical),
+		s.Background(s.Palette.Background),
+	)
+	topBarStyle = s.Of(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(12),
+		s.Padding(12, 18),
+		s.Background(s.Palette.Surface),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border),
+	)
+	logoBoxStyle = s.Of(
+		s.Width(30), s.Height(30), s.Radius(8),
+		s.Background(s.Palette.Accent), s.Align(s.Center), s.Justify(s.Center),
+	)
+	logoTextStyle   = s.Of(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(s.Palette.AccentText))
+	titleStyle      = s.Of(s.FontSize(19), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+	subtitleStyle   = s.Of(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+	statusPillStyle = s.Of(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
+		s.Padding(6, 10), s.Radius(999),
+		s.Background(s.Palette.Background),
+		s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+	)
+	statusTextStyle  = s.Of(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+	compactButton    = s.Of(s.Height(30), s.Padding(0, 12), s.FontSize(12))
+	searchBarStyle   = s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(10), s.Padding(12, 18))
+	historyAreaStyle = s.Of(s.Grow(1), s.MinHeight(0), s.Padding(10, 14))
+	historyRowStyle  = s.Of(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(12),
+		s.Padding(12), s.Radius(10),
+		s.Background(s.Palette.Surface),
+		s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+	)
+	kindBadgeStyle = s.Of(
+		s.Width(46), s.Height(24), s.Radius(6),
+		s.Align(s.Center), s.Justify(s.Center),
+		s.Background(s.Palette.SurfacePressed),
+	)
+	kindTextStyle     = s.Of(s.FontSize(11), s.FontWeight(s.Semibold))
+	rowTitleStyle     = s.Of(s.FontSize(13), s.TextColor(s.Palette.Text), s.MaxLines(2), s.Ellipsis("…"))
+	metaTextStyle     = s.Of(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+	deleteButtonStyle = s.Of(
+		s.Width(26), s.Height(26), s.Padding(0), s.Radius(6),
+		s.Background(s.Transparent), s.BorderWidth(0),
+		s.FontSize(15), s.TextColor(s.Palette.TextMuted),
+		s.Hover(s.Background(s.Palette.SurfacePressed), s.TextColor(s.Palette.Danger)),
+	)
+	emptyBoxStyle = s.Of(
+		s.Width(s.Fill), s.Height(s.Fill),
+		s.Align(s.Center), s.Justify(s.Center), s.Gap(10),
+	)
+	emptyMarkStyle = s.Of(
+		s.Width(52), s.Height(52), s.Radius(14),
+		s.Background(s.Palette.SurfacePressed),
+		s.Align(s.Center), s.Justify(s.Center),
+		s.FontSize(22), s.TextColor(s.Palette.TextMuted),
+	)
+	emptyTitleStyle = s.Of(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+	emptyHintStyle  = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.TextAlign(s.Center), s.MaxLines(2))
+	footerBarStyle  = s.Of(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(10),
+		s.Padding(9, 18),
+		s.Background(s.Palette.Surface),
+		s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border),
+	)
+	footerTextStyle  = s.Of(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"))
+	errorTextStyle   = s.Of(s.FontSize(11), s.TextColor(s.Palette.Danger), s.SingleLine(true), s.Ellipsis("…"))
+	searchFieldStyle = s.Of(s.Grow(1), s.MinWidth(0))
+)
+
+// MainView makes the history window.
+func (a *App) MainView() {
+	a.mainCtx = ui.Current()
+	var search *ui.TextInputElement
+	ui.Shortcut(ui.Cmd, ui.KeyF, func() {
+		if search != nil {
+			search.Focus()
+		}
+	})
+	if a.OnQuit != nil {
+		ui.Shortcut(ui.Cmd, ui.KeyQ, a.OnQuit)
+	}
+	ui.Column().Style(appRootStyle).Children(func() {
+		a.mainTopBar()
+		a.mainSearchBar(&search)
+		a.mainHistory()
+		a.mainFooter()
+	})
+	a.clearDialog()
+}
+
+func (a *App) mainTopBar() {
+	ui.Row().Style(topBarStyle).Children(func() {
+		ui.Box().Style(logoBoxStyle).Children(func() {
+			ui.Text("M").Style(logoTextStyle)
+		})
+		ui.Column().Style(s.Gap(1)).Children(func() {
+			ui.Text("MiClip").Style(titleStyle)
+			ui.Text("小米跨设备剪贴板").Style(subtitleStyle)
+		})
+		ui.Spacer()
+		ui.Row().Style(statusPillStyle).Tooltip(a.statusTooltip).Children(func() {
+			ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(a.statusColor))
+			ui.Text(a.statusText).Style(statusTextStyle)
+		})
+		ui.Button(a.pauseLabel).Style(compactButton).Tooltip("暂停或恢复与手机的剪贴板同步").
+			OnClick(a.TogglePause)
+		ui.Button(a.accountLabel).Style(compactButton).Tooltip("扫码登录，或导入 mi-clip 的凭据").
+			OnClick(a.openLogin)
+	})
+}
+
+func (a *App) mainSearchBar(search **ui.TextInputElement) {
+	ui.Row().Style(searchBarStyle).Children(func() {
+		field := ui.SearchField(a.query)
+		field.Placeholder("搜索文本、文件名或来源")
+		field.Label("搜索剪贴板历史")
+		field.Style(searchFieldStyle)
+		*search = field
+		ui.Button("清空全部").
+			Label("清空全部历史").
+			Style(compactButton).
+			Disabled(func() bool { return len(a.entries.Get()) == 0 }).
+			OnClick(func() { a.confirmClear.Set(true) })
+	})
+}
+
+func (a *App) mainHistory() {
+	empty := func() bool { return len(a.filtered()) == 0 }
+	ui.Box().Style(historyAreaStyle).Children(func() {
+		ui.Show(empty, a.emptyState, func() {
+			ui.List(a.filtered, func(e store.Entry) int64 { return e.ID }, a.entryRow).
+				EstimatedRowHeight(82).
+				Overscan(4).
+				Label("剪贴板历史")
+		})
+	})
+}
+
+func (a *App) filtered() []store.Entry {
+	return FilterEntries(a.entries.Get(), a.query.Get())
+}
+
+func (a *App) emptyState() {
+	ui.Column().Style(emptyBoxStyle).Children(func() {
+		ui.Text("▤").Style(emptyMarkStyle)
+		ui.Text(func() string {
+			if strings.TrimSpace(a.query.Get()) != "" {
+				return "没有匹配的记录"
+			}
+			return "暂无剪贴板历史"
+		}).Style(emptyTitleStyle)
+		ui.Text(func() string {
+			if strings.TrimSpace(a.query.Get()) != "" {
+				return "换一个关键词，或按 Esc 清空搜索。"
+			}
+			return "在本机或手机上复制内容，它会自动出现在这里。"
+		}).Style(emptyHintStyle)
+	})
+}
+
+func (a *App) entryRow(e store.Entry, r ui.ListRow) {
+	r.Element().Label(rowLabel(e))
+	ui.Box().Style(s.PaddingBottom(6)).Children(func() {
+		card := ui.Row().Style(historyRowStyle).Children(func() {
+			ui.Box().Style(kindBadgeStyle).Children(func() {
+				ui.Text(kindLabel(e.Kind)).Style(kindTextStyle, s.TextColor(kindColor(e.Kind)))
+			})
+			ui.Column().Style(s.Grow(1), s.Gap(4), s.MinWidth(0)).Children(func() {
+				ui.Text(EntryPreview(e)).Style(rowTitleStyle)
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Text(func() string { return RelativeTime(e.Created, a.now.Get()) }).Style(metaTextStyle)
+					ui.Text("·").Style(metaTextStyle)
+					ui.Text(sourceLabel(e.Source)).Style(metaTextStyle)
+				})
+			})
+			ui.Button("×").
+				Label(deleteLabel(e)).
+				Tooltip("删除这条记录").
+				Style(deleteButtonStyle).
+				OnClick(func() { a.deleteEntry(e) })
+		})
+		card.OnClick(func() { a.copyEntry(e) })
+	})
+}
+
+func (a *App) mainFooter() {
+	ui.Row().Style(footerBarStyle).Children(func() {
+		ui.Text(a.countText).Style(footerTextStyle)
+		ui.Spacer()
+		ui.Show(func() bool { return a.lastError.Get() != "" }, func() {
+			ui.Text(a.lastError).Style(errorTextStyle).Tooltip(a.lastError)
+		}, func() {
+			ui.Text("点击记录即可复制 · " + ui.ShortcutText(ui.Cmd, ui.KeyF) + " 搜索").Style(footerTextStyle)
+		})
+	})
+}
+
+func (a *App) clearDialog() {
+	ui.AlertDialog(a.confirmClear,
+		"清空全部历史？",
+		"本机保存的剪贴板记录会被删除，无法恢复。手机上的剪贴板不受影响。",
+		ui.AlertButton{Label: "取消"},
+		ui.AlertButton{Label: "删除全部", Destructive: true, OnClick: a.clearAll},
+	)
+}
+
+func (a *App) copyEntry(e store.Entry) {
+	a.runAction(func() error { return a.ctrl.Copy(e.ID) }, "复制失败", "已复制")
+}
+
+func (a *App) deleteEntry(e store.Entry) {
+	a.runAction(func() error { return a.ctrl.Delete(e.ID) }, "删除失败", "已删除")
+}
+
+func (a *App) clearAll() {
+	a.runAction(func() error { return a.ctrl.Clear() }, "清空失败", "已清空历史")
+}
+
+func (a *App) openLogin() {
+	if a.OnOpenLogin != nil {
+		a.OnOpenLogin()
+		return
+	}
+	a.BeginLogin()
+}
+
+func (a *App) accountLabel() string {
+	if a.loggedIn.Get() {
+		return "账号"
+	}
+	return "登录"
+}
+
+func (a *App) pauseLabel() string {
+	if a.paused.Get() {
+		return "继续同步"
+	}
+	return "暂停同步"
+}
+
+func (a *App) statusText() string {
+	switch {
+	case a.starting.Get():
+		return "正在启动…"
+	case a.paused.Get():
+		return "已暂停同步"
+	case !a.loggedIn.Get():
+		return "未登录"
+	case a.online.Get() > 0:
+		return fmt.Sprintf("已连接 %d 台", a.online.Get())
+	case a.lastError.Get() != "":
+		return "同步异常"
+	default:
+		return "未连接"
+	}
+}
+
+func (a *App) statusColor() s.Color {
+	switch {
+	case a.starting.Get():
+		return s.Palette.TextMuted
+	case a.paused.Get():
+		return s.Palette.Warning
+	case !a.loggedIn.Get():
+		return s.Palette.TextMuted
+	case a.online.Get() > 0:
+		return s.Palette.Success
+	case a.lastError.Get() != "":
+		return s.Palette.Danger
+	default:
+		return s.Palette.TextMuted
+	}
+}
+
+func (a *App) statusTooltip() string {
+	if names := a.deviceNames.Get(); names != "" {
+		return "已连接：" + names
+	}
+	if a.paused.Get() {
+		return "同步已暂停"
+	}
+	if !a.loggedIn.Get() {
+		return "登录后即可与手机同步"
+	}
+	return "在同一局域网内自动连接手机"
+}
+
+func (a *App) countText() string {
+	total := len(a.entries.Get())
+	query := strings.TrimSpace(a.query.Get())
+	if query != "" {
+		return fmt.Sprintf("显示 %d / 共 %d 条", len(FilterEntries(a.entries.Get(), query)), total)
+	}
+	if total == 1 {
+		return "共 1 条记录"
+	}
+	return fmt.Sprintf("共 %d 条记录", total)
+}

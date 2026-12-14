@@ -1,0 +1,255 @@
+// MiClip shows the Xiaomi cross-device clipboard history and keeps this
+// machine's clipboard in sync with the phone in native Go UI.
+package main
+
+import (
+	"context"
+	"log"
+	"os"
+	"runtime"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+
+	"github.com/xtccc/miclip/internal/app"
+)
+
+type desktop struct {
+	app    *app.App
+	ctrl   *app.Controller
+	main   *mygo.Window
+	login  *mygo.Window
+	tray   *mygo.Tray
+	cancel context.CancelFunc
+
+	quitting     bool
+	notification *mygo.Notification
+}
+
+func main() {
+	// The name also picks PathUserData (~/.config/MiClip).
+	mygo.App.SetName("MiClip")
+	d := &desktop{}
+	mygo.App.WhenReady(d.ready)
+	if err := mygo.App.Run(); err != nil {
+		log.Fatal(err)
+	}
+	d.shutdown()
+}
+
+func (d *desktop) ready() {
+	ctx, cancel := context.WithCancel(context.Background())
+	d.cancel = cancel
+
+	dir, err := mygo.App.Path(mygo.PathUserData)
+	if err != nil {
+		log.Fatalf("MiClip: data directory: %v", err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		log.Fatalf("MiClip: create %s: %v", dir, err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		log.Printf("MiClip: chmod %s: %v", dir, err)
+	}
+
+	d.ctrl = app.NewController(app.Options{Dir: dir})
+	d.app = app.NewApp(d.ctrl)
+	d.app.SetContext(ctx)
+
+	d.main = mygo.NewWindow(mygo.WindowOptions{
+		Title:     "MiClip",
+		Width:     720,
+		Height:    560,
+		MinWidth:  560,
+		MinHeight: 420,
+		StateKey:  "main",
+		Content:   ui.View(d.app.MainView),
+	})
+	d.app.Bind(d.main.Update)
+	d.app.Focused = d.main.IsFocused
+	d.app.OnOpenLogin = d.showLogin
+	d.app.OnCloseLogin = d.closeLogin
+	d.app.OnPauseChanged = func(bool) { d.installTrayMenu() }
+	d.app.OnNotify = d.notify
+	d.app.OnQuit = d.quit
+
+	d.main.OnClose(func(e *mygo.CloseEvent) {
+		// The window is the history panel: closing it keeps MiClip in the
+		// tray. Quit from the tray really quits.
+		if d.tray != nil && !d.quitting {
+			e.PreventDefault()
+			d.main.Hide()
+		}
+	})
+	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
+		d.quitting = true
+		d.destroyTray()
+	})
+
+	d.createTray()
+	go d.start(ctx)
+	go d.tick(ctx)
+}
+
+func (d *desktop) start(ctx context.Context) {
+	if err := d.ctrl.Start(ctx); err != nil {
+		log.Printf("MiClip: start: %v", err)
+	}
+	d.main.Update(func() {
+		d.app.MarkStarted()
+		d.app.Refresh()
+		if !d.ctrl.LoggedIn() {
+			d.showLogin()
+		}
+	})
+}
+
+func (d *desktop) tick(ctx context.Context) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			d.main.Update(func() { d.app.SetNow(now) })
+		}
+	}
+}
+
+func (d *desktop) shutdown() {
+	if d.cancel != nil {
+		d.cancel()
+	}
+	if d.ctrl != nil {
+		if err := d.ctrl.Close(); err != nil {
+			log.Printf("MiClip: close: %v", err)
+		}
+	}
+}
+
+func (d *desktop) showMain() {
+	if d.main == nil || d.main.IsDestroyed() {
+		return
+	}
+	if d.main.IsMinimized() {
+		d.main.Restore()
+	}
+	d.main.Show()
+	d.main.Focus()
+}
+
+func (d *desktop) showLogin() {
+	if d.login != nil && !d.login.IsDestroyed() {
+		d.login.Show()
+		d.login.Focus()
+		return
+	}
+	d.login = mygo.NewWindow(mygo.WindowOptions{
+		Title:         "登录 MiClip",
+		Width:         440,
+		Height:        640,
+		MinWidth:      400,
+		MinHeight:     580,
+		Parent:        d.main,
+		DisableResize: true,
+		Content:       ui.View(d.app.LoginView),
+	})
+	d.login.OnClosed(func() {
+		d.login = nil
+		d.app.CancelLogin()
+	})
+	d.app.BeginLogin()
+}
+
+func (d *desktop) closeLogin() {
+	if d.login != nil && !d.login.IsDestroyed() {
+		d.login.Close()
+	}
+	d.showMain()
+	if d.main != nil {
+		d.main.Update(func() { d.app.Refresh() })
+	}
+}
+
+func (d *desktop) notify(title, body string) {
+	n := mygo.NewNotification(mygo.NotificationOptions{
+		ID:     "miclip-incoming",
+		Title:  title,
+		Body:   body,
+		Level:  mygo.NotificationPassive,
+		Group:  "miclip",
+		Silent: true,
+	})
+	n.OnClick(func() { d.showMain() })
+	if err := n.Show(); err != nil {
+		log.Printf("MiClip: notification: %v", err)
+		return
+	}
+	d.notification = n
+}
+
+func (d *desktop) createTray() {
+	tray, err := mygo.NewTray(mygo.TrayOptions{
+		ID:             "miclip",
+		Icon:           app.TrayIcon(),
+		IconIsTemplate: false,
+		ToolTip:        "MiClip · 小米跨设备剪贴板",
+	})
+	if err != nil {
+		// StatusNotifier may be missing on a bare session; the window and
+		// sync still work, only the tray is gone.
+		log.Printf("MiClip: tray: %v", err)
+		return
+	}
+	d.tray = tray
+	if runtime.GOOS == "linux" {
+		// KDE opens the menu on a right click and sends the left click to
+		// OnClick, which shows the history window.
+		tray.SetMenu(d.trayMenu())
+		tray.OnClick(d.showMain)
+		return
+	}
+	tray.OnClick(d.showMain)
+	tray.OnRightClick(func() {
+		tray.SetMenu(d.trayMenu())
+		tray.PopUpMenu()
+		tray.SetMenu(nil)
+	})
+}
+
+func (d *desktop) trayMenu() *mygo.Menu {
+	pauseLabel := "暂停同步"
+	if d.app.SyncPaused() {
+		pauseLabel = "继续同步"
+	}
+	return mygo.NewMenu([]*mygo.MenuItem{
+		{Label: "显示历史", Click: func(*mygo.MenuItem, *mygo.Window) { d.showMain() }},
+		{Label: pauseLabel, Click: func(*mygo.MenuItem, *mygo.Window) { d.app.TogglePause() }},
+		mygo.Separator(),
+		{Label: "退出", Click: func(*mygo.MenuItem, *mygo.Window) { d.quit() }},
+	})
+}
+
+func (d *desktop) installTrayMenu() {
+	// Linux keeps a StatusNotifier menu attached; elsewhere the menu is a
+	// temporary popup so the primary click keeps showing the window.
+	if d.tray == nil || runtime.GOOS != "linux" {
+		return
+	}
+	d.tray.SetMenu(d.trayMenu())
+}
+
+func (d *desktop) quit() {
+	d.quitting = true
+	d.destroyTray()
+	mygo.App.Quit()
+}
+
+func (d *desktop) destroyTray() {
+	if d.tray != nil {
+		d.tray.Destroy()
+		d.tray = nil
+	}
+}

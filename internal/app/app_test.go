@@ -1,0 +1,263 @@
+package app
+
+import (
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/xtccc/miclip/internal/store"
+)
+
+func newViewApp(t *testing.T, entries ...store.Entry) (*App, *fakeService, *ui.Tester) {
+	t.Helper()
+	fake := &fakeService{entries: entries, logged: true}
+	a := NewApp(fake)
+	a.SetNow(time.Date(2026, 12, 14, 15, 30, 0, 0, time.Local))
+	a.MarkStarted()
+	a.Refresh()
+	tt := ui.NewTester(a.MainView, 720, 560)
+	return a, fake, tt
+}
+
+func TestMainViewEmptyState(t *testing.T) {
+	_, _, tt := newViewApp(t)
+
+	if !tt.HasText("暂无剪贴板历史") {
+		t.Fatalf("empty state missing, texts %q", tt.Texts())
+	}
+	if !tt.HasText("共 0 条记录") {
+		t.Errorf("count missing, texts %q", tt.Texts())
+	}
+	if !tt.HasText("未连接") {
+		t.Errorf("status missing, texts %q", tt.Texts())
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("signals read once outside a binding at %v", u)
+	}
+}
+
+func TestMainViewFiltersLive(t *testing.T) {
+	now := time.Date(2026, 12, 14, 15, 28, 0, 0, time.Local)
+	entries := []store.Entry{
+		testEntry(1, "会议纪要：周五评审", now),
+		testEntry(2, "发票号码 12345678", now.Add(-time.Minute)),
+		{ID: 3, Kind: store.KindFiles, Files: []string{"/tmp/季度报表.pdf"}, Source: "phone", Created: now.Add(-2 * time.Minute)},
+	}
+	_, _, tt := newViewApp(t, entries...)
+
+	if !tt.HasText("会议纪要：周五评审") || !tt.HasText("发票号码 12345678") {
+		t.Fatalf("history missing, texts %q", tt.Texts())
+	}
+	if err := tt.Click("搜索剪贴板历史"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("发票")
+
+	if !tt.HasText("发票号码 12345678") {
+		t.Errorf("match missing after search, texts %q", tt.Texts())
+	}
+	if tt.HasText("会议纪要：周五评审") {
+		t.Errorf("non-match still shown, texts %q", tt.Texts())
+	}
+	if !tt.HasText("显示 1 / 共 3 条") {
+		t.Errorf("filtered count missing, texts %q", tt.Texts())
+	}
+
+	tt.Key(0, ui.KeyEscape)
+	if !tt.HasText("会议纪要：周五评审") || !tt.HasText("共 3 条记录") {
+		t.Errorf("search not cleared, texts %q", tt.Texts())
+	}
+}
+
+func TestMainViewRowCopies(t *testing.T) {
+	_, fake, tt := newViewApp(t, testEntry(7, "要复制的文本", time.Now().Add(-time.Minute)))
+
+	if err := tt.Click("要复制的文本"); err != nil {
+		t.Fatal(err)
+	}
+	if got := fake.copiedIDs(); !slices.Equal(got, []int64{7}) {
+		t.Errorf("copied %v, want [7]", got)
+	}
+	if !tt.HasText("已复制") {
+		t.Errorf("toast missing, texts %q", tt.Texts())
+	}
+}
+
+func TestMainViewDeleteButtonDoesNotCopy(t *testing.T) {
+	entry := testEntry(8, "删除我", time.Now().Add(-time.Minute))
+	_, fake, tt := newViewApp(t, entry)
+
+	if err := tt.Click(deleteLabel(entry)); err != nil {
+		t.Fatal(err)
+	}
+	if got := fake.deletedIDs(); !slices.Equal(got, []int64{8}) {
+		t.Errorf("deleted %v, want [8]", got)
+	}
+	if got := fake.copiedIDs(); len(got) != 0 {
+		t.Errorf("deleting a row copied %v", got)
+	}
+	if !tt.HasText("暂无剪贴板历史") {
+		t.Errorf("empty state missing after delete, texts %q", tt.Texts())
+	}
+	if !tt.HasText("已删除") {
+		t.Errorf("toast missing, texts %q", tt.Texts())
+	}
+}
+
+func TestMainViewClearNeedsConfirmation(t *testing.T) {
+	now := time.Now()
+	_, fake, tt := newViewApp(t,
+		testEntry(1, "第一条", now.Add(-time.Minute)),
+		testEntry(2, "第二条", now.Add(-2*time.Minute)),
+	)
+
+	if err := tt.Click("清空全部"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("清空全部历史？") || !tt.HasText("删除全部") {
+		t.Fatalf("confirmation missing, texts %q", tt.Texts())
+	}
+	if fake.cleared != 0 {
+		t.Fatalf("cleared %d before confirmation", fake.cleared)
+	}
+	if err := tt.Click("取消"); err != nil {
+		t.Fatal(err)
+	}
+	if fake.cleared != 0 {
+		t.Fatalf("cleared %d after cancel", fake.cleared)
+	}
+	if !tt.HasText("第一条") || !tt.HasText("第二条") {
+		t.Errorf("entries gone after cancel, texts %q", tt.Texts())
+	}
+
+	if err := tt.Click("清空全部"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("删除全部"); err != nil {
+		t.Fatal(err)
+	}
+	if fake.cleared != 1 {
+		t.Errorf("cleared %d times, want 1", fake.cleared)
+	}
+	if !tt.HasText("暂无剪贴板历史") {
+		t.Errorf("empty state missing after clear, texts %q", tt.Texts())
+	}
+	if !tt.HasText("已清空历史") {
+		t.Errorf("toast missing, texts %q", tt.Texts())
+	}
+}
+
+func TestMainViewPauseToggle(t *testing.T) {
+	_, fake, tt := newViewApp(t, testEntry(1, "一", time.Now()))
+
+	if err := tt.Click("暂停同步"); err != nil {
+		t.Fatal(err)
+	}
+	if !fake.Paused() {
+		t.Fatal("not paused after clicking 暂停同步")
+	}
+	if !tt.HasText("已暂停同步") || !tt.HasText("继续同步") {
+		t.Errorf("paused state missing, texts %q", tt.Texts())
+	}
+	if err := tt.Click("继续同步"); err != nil {
+		t.Fatal(err)
+	}
+	if fake.Paused() {
+		t.Error("still paused after clicking 继续同步")
+	}
+}
+
+func TestMainViewShowsLastError(t *testing.T) {
+	fake := &fakeService{logged: true, status: lyraStatusWithError("同步不可用：无法连接手机")}
+	a := NewApp(fake)
+	a.MarkStarted()
+	a.Refresh()
+	tt := ui.NewTester(a.MainView, 720, 560)
+	if !tt.HasText("同步不可用：无法连接手机") {
+		t.Errorf("last error missing, texts %q", tt.Texts())
+	}
+	if !tt.HasText("同步异常") {
+		t.Errorf("status should report an error, texts %q", tt.Texts())
+	}
+}
+
+func TestLoginViewImport(t *testing.T) {
+	fake := &fakeService{}
+	fake.imported = testCredentials()
+	a := NewApp(fake)
+	closed := false
+	a.OnCloseLogin = func() { closed = true }
+	tt := ui.NewTester(a.LoginView, 440, 640)
+
+	if !tt.HasText("登录小米账号") || !tt.HasText("从 mi-clip 导入") {
+		t.Fatalf("login view incomplete, texts %q", tt.Texts())
+	}
+	if err := tt.Click("从 mi-clip 导入"); err != nil {
+		t.Fatal(err)
+	}
+	if fake.imports != 1 {
+		t.Errorf("import called %d times, want 1", fake.imports)
+	}
+	if !closed {
+		t.Error("login window did not close after import")
+	}
+}
+
+func TestLoginViewImportError(t *testing.T) {
+	fake := &fakeService{importErr: errors.New("没有 session.json")}
+	a := NewApp(fake)
+	tt := ui.NewTester(a.LoginView, 440, 640)
+	if err := tt.Click("从 mi-clip 导入"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("无法从 mi-clip 导入") {
+		t.Errorf("import error missing, texts %q", tt.Texts())
+	}
+}
+
+func TestIncomingTextNotifiesOnlyWhenUnfocused(t *testing.T) {
+	fake := &fakeService{logged: true}
+	a := NewApp(fake)
+	var title, body string
+	a.OnNotify = func(t, b string) { title, body = t, b }
+	focused := false
+	a.Focused = func() bool { return focused }
+
+	a.handleEvent(Event{Kind: EventIncomingText, Text: "手机复制的一段文字"})
+	if title != "来自手机" || body != "手机复制的一段文字" {
+		t.Errorf("notification = %q / %q", title, body)
+	}
+
+	title, body = "", ""
+	focused = true
+	a.handleEvent(Event{Kind: EventIncomingText, Text: "窗口在前台"})
+	if title != "" || body != "" {
+		t.Errorf("notified while focused: %q / %q", title, body)
+	}
+
+	title = ""
+	focused = false
+	a.handleEvent(Event{Kind: EventRefresh})
+	if title != "" {
+		t.Errorf("refresh notified: %q", title)
+	}
+}
+
+func TestMainViewDarkRenders(t *testing.T) {
+	fake := &fakeService{logged: true, entries: []store.Entry{
+		testEntry(1, "深色模式下的记录", time.Now()),
+	}}
+	a := NewApp(fake)
+	a.MarkStarted()
+	a.Refresh()
+	tt := ui.NewTesterWith(a.MainView, 720, 560, ui.TesterOptions{Dark: true})
+	if !tt.HasText("深色模式下的记录") {
+		t.Errorf("history missing in dark mode, texts %q", tt.Texts())
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads in dark mode: %v", u)
+	}
+}
