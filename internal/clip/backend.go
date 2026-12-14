@@ -32,7 +32,7 @@ const (
 )
 
 // ErrUnsupported is returned by Write for kinds this backend cannot put on
-// the clipboard (images in v1).
+// the clipboard.
 var ErrUnsupported = errors.New("clip: unsupported clipboard content")
 
 type noop struct{}
@@ -91,8 +91,7 @@ func (b *platformBackend) Start(ctx context.Context) (<-chan Content, error) {
 
 	// Record what is already on the clipboard; the app populates history on
 	// its own and must not receive the pre-launch value as a fresh copy.
-	text, files := b.read(ctx)
-	b.track.observe(text, files)
+	b.poll(ctx)
 
 	interval := b.interval
 	if interval <= 0 {
@@ -110,8 +109,7 @@ func (b *platformBackend) Start(ctx context.Context) (<-chan Content, error) {
 				return
 			case <-ticker.C:
 			}
-			text, files := b.read(ctx)
-			content, changed := b.track.observe(text, files)
+			content, changed := b.poll(ctx)
 			if !changed {
 				continue
 			}
@@ -164,19 +162,45 @@ func (b *platformBackend) Write(ctx context.Context, c Content) error {
 		}
 		return nil
 
+	case KindImage:
+		if !IsPNG(c.PNG) {
+			return errors.New("clip: invalid PNG image")
+		}
+		png := append([]byte(nil), c.PNG...)
+		b.track.noteWrite(Content{Kind: KindImage, PNG: png})
+		err := writeImage(ctx, png)
+		b.noteTextBaseline(ctx)
+		b.track.finishWrite(err == nil)
+		if err != nil {
+			return fmt.Errorf("clip: write image: %w", err)
+		}
+		return nil
+
 	default:
 		return ErrUnsupported
 	}
 }
 
-// read returns the current text and file list. Errors are transient: a source
-// that fails this tick simply keeps its previous tracked value.
-func (b *platformBackend) read(ctx context.Context) (string, []string) {
+// snapshot is one cheap poll of the clipboard sources. The X11 target list
+// doubles as the sensitive hint check and the X11 image availability check.
+type snapshot struct {
+	text       string
+	files      []string
+	sensitive  bool
+	x11Targets []string
+	x11Queried bool
+}
+
+// read returns the current text, file list and X11 target flags. Errors are
+// transient: a source that fails this tick simply keeps its previous tracked
+// value.
+func (b *platformBackend) read(ctx context.Context) snapshot {
+	var snap snapshot
 	text, err := b.readText(ctx)
 	if err != nil {
 		text = ""
 	}
-	text = truncateText(text, maxTextBytes)
+	snap.text = truncateText(text, maxTextBytes)
 
 	files, err := readFiles(ctx)
 	if err != nil {
@@ -185,7 +209,44 @@ func (b *platformBackend) read(ctx context.Context) (string, []string) {
 	if len(files) > maxFiles {
 		files = files[:maxFiles]
 	}
-	return text, files
+	snap.files = files
+
+	if x11Available() {
+		snap.x11Queried = true
+		if targets, err := readX11Targets(ctx); err == nil {
+			snap.x11Targets = targets
+			snap.sensitive = targetsSensitive(targets)
+		}
+	}
+	return snap
+}
+
+// poll reads the clipboard once and reports content the app should see. A
+// password-manager hint discards the whole snapshot and only advances the
+// tracker baseline. Otherwise fresh files or text win; only when neither is
+// new does it fall back to PNG image data.
+func (b *platformBackend) poll(ctx context.Context) (Content, bool) {
+	snap := b.read(ctx)
+	if snap.sensitive {
+		b.track.observeSensitive(snap.text, snap.files)
+		return Content{}, false
+	}
+	result := b.track.observePoll(snap.text, snap.files)
+	if result.changed {
+		return result.content, true
+	}
+	if !result.probeImage {
+		return Content{}, false
+	}
+	png := readImage(ctx, snap.x11Targets, snap.x11Queried)
+	if len(png) == 0 {
+		return Content{}, false
+	}
+	if result.baselineOnly {
+		b.track.noteImage(png)
+		return Content{}, false
+	}
+	return b.track.observeImage(png)
 }
 
 func (b *platformBackend) readText(ctx context.Context) (string, error) {
@@ -208,9 +269,9 @@ func (b *platformBackend) noteTextBaseline(ctx context.Context) {
 	b.track.noteText(truncateText(text, maxTextBytes))
 }
 
-// tracker merges the two polled sources. It keeps the last value seen from
-// each source so a source that has not changed cannot resurrect stale content,
-// and it records our own writes so their echo is never emitted.
+// tracker merges the polled sources. It keeps the last value seen from each
+// source so a source that has not changed cannot resurrect stale content, and
+// it records our own writes so their echo is never emitted.
 type tracker struct {
 	mu sync.Mutex
 
@@ -225,6 +286,9 @@ type tracker struct {
 	filesHash [32]byte
 	hasFiles  bool
 
+	imageHash [32]byte
+	hasImage  bool
+
 	pending *pendingWrite
 	writing bool
 	resync  bool
@@ -234,11 +298,27 @@ type pendingWrite struct {
 	kind  Kind
 	text  string
 	files []string
+	png   []byte
+}
+
+// observeResult is the outcome of one text/files poll. probeImage asks the
+// backend to look for a clipboard image; baselineOnly means the image, when
+// present, only updates the baseline (startup, or after a failed write).
+type observeResult struct {
+	content      Content
+	changed      bool
+	probeImage   bool
+	baselineOnly bool
 }
 
 // observe merges one poll and reports whether the app should see a new value.
 // The first call after Start records a baseline and never emits.
 func (t *tracker) observe(text string, files []string) (Content, bool) {
+	result := t.observePoll(text, files)
+	return result.content, result.changed
+}
+
+func (t *tracker) observePoll(text string, files []string) observeResult {
 	if len(text) > maxTextBytes {
 		text = truncateText(text, maxTextBytes)
 	}
@@ -254,19 +334,20 @@ func (t *tracker) observe(text string, files []string) (Content, bool) {
 	// A write is in flight: the clipboard may momentarily still hold the old
 	// value. Change nothing and let the next poll after finishWrite decide.
 	if t.writing {
-		return Content{}, false
+		return observeResult{}
 	}
 
 	if t.resync {
 		t.resync = false
 		t.pending = nil
+		t.clearImageLocked()
 		t.noteSourcesLocked(text, textHash, files, filesHash)
 		t.started = true
 		if content, ok := currentContent(text, files); ok {
 			t.lastHash = contentHash(content)
 			t.hasLast = true
 		}
-		return Content{}, false
+		return observeResult{probeImage: true, baselineOnly: true}
 	}
 
 	if t.pending != nil {
@@ -274,7 +355,8 @@ func (t *tracker) observe(text string, files []string) (Content, bool) {
 			t.pending = nil
 			t.noteSourcesLocked(text, textHash, files, filesHash)
 			t.started = true
-			return Content{}, false
+			t.clearImageLocked()
+			return observeResult{}
 		}
 		t.pending = nil
 	}
@@ -299,6 +381,11 @@ func (t *tracker) observe(text string, files []string) (Content, bool) {
 	}
 
 	t.noteSourcesLocked(text, textHash, files, filesHash)
+	if content.Kind != "" {
+		// Text/files are the current copy now; an old image baseline must not
+		// hide the same image being copied again later.
+		t.clearImageLocked()
+	}
 
 	if !t.started {
 		t.started = true
@@ -306,18 +393,107 @@ func (t *tracker) observe(text string, files []string) (Content, bool) {
 			t.lastHash = contentHash(content)
 			t.hasLast = true
 		}
-		return Content{}, false
+		return observeResult{probeImage: true, baselineOnly: true}
 	}
 	if content.Kind == "" {
-		return Content{}, false
+		// Neither files nor text are new: this is where an image copy is
+		// picked up, preserving files > text > image.
+		return observeResult{probeImage: true}
 	}
 	hash := contentHash(content)
 	if t.hasLast && hash == t.lastHash {
-		return Content{}, false
+		return observeResult{}
 	}
 	t.lastHash = hash
 	t.hasLast = true
-	return content, true
+	return observeResult{content: content, changed: true}
+}
+
+// observeSensitive records a poll marked by a password manager. Nothing is
+// emitted, but the content becomes the baseline so the next poll cannot treat
+// the same secret as new content; the last hash also moves so a later copy of
+// the previously public value is still reported.
+func (t *tracker) observeSensitive(text string, files []string) {
+	if len(text) > maxTextBytes {
+		text = truncateText(text, maxTextBytes)
+	}
+	if len(files) > maxFiles {
+		files = files[:maxFiles]
+	}
+	textHash := hashText(text)
+	filesHash := hashFiles(files)
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.writing {
+		return
+	}
+	t.resync = false
+	t.pending = nil
+	t.noteSourcesLocked(text, textHash, files, filesHash)
+	t.started = true
+	t.clearImageLocked()
+	if content, ok := currentContent(text, files); ok {
+		t.lastHash = contentHash(content)
+		t.hasLast = true
+	}
+}
+
+// observeImage merges one clipboard image. It never emits an image equal to
+// the baseline (including our own Write echo).
+func (t *tracker) observeImage(png []byte) (Content, bool) {
+	if !IsPNG(png) {
+		return Content{}, false
+	}
+	imageHash := hashPayload("image", png)
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if t.writing {
+		return Content{}, false
+	}
+	if t.resync {
+		t.resync = false
+		t.pending = nil
+		t.hasImage = true
+		t.imageHash = imageHash
+		t.started = true
+		t.lastHash = imageHash
+		t.hasLast = true
+		return Content{}, false
+	}
+	if t.pending != nil {
+		if t.pending.kind == KindImage && len(t.pending.png) > 0 && imageHash == hashPayload("image", t.pending.png) {
+			t.pending = nil
+			t.hasImage = true
+			t.imageHash = imageHash
+			t.started = true
+			return Content{}, false
+		}
+		t.pending = nil
+	}
+
+	changed := !t.hasImage || imageHash != t.imageHash
+	t.hasImage = true
+	t.imageHash = imageHash
+	if !t.started {
+		t.started = true
+		if changed {
+			t.lastHash = imageHash
+			t.hasLast = true
+		}
+		return Content{}, false
+	}
+	if !changed {
+		return Content{}, false
+	}
+	if t.hasLast && imageHash == t.lastHash {
+		return Content{}, false
+	}
+	t.lastHash = imageHash
+	t.hasLast = true
+	return Content{Kind: KindImage, PNG: append([]byte(nil), png...)}, true
 }
 
 // noteWrite records a value we are about to put on the clipboard.
@@ -325,11 +501,15 @@ func (t *tracker) noteWrite(content Content) {
 	hash := contentHash(content)
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.pending = &pendingWrite{
+	pending := &pendingWrite{
 		kind:  content.Kind,
 		text:  content.Text,
 		files: append([]string(nil), content.Files...),
 	}
+	if content.Kind == KindImage {
+		pending.png = append([]byte(nil), content.PNG...)
+	}
+	t.pending = pending
 	t.writing = true
 	t.lastHash = hash
 	t.hasLast = true
@@ -340,7 +520,20 @@ func (t *tracker) noteWrite(content Content) {
 	case KindFiles:
 		t.hasFiles = true
 		t.filesHash = hashFiles(content.Files)
+	case KindImage:
+		t.hasImage = true
+		t.imageHash = hashPayload("image", content.PNG)
+	default:
+		t.clearImageLocked()
 	}
+}
+
+// clearImageLocked forgets the last observed image: the current clipboard
+// content is text/files, so an image copied later is new even if its bytes
+// match an older one.
+func (t *tracker) clearImageLocked() {
+	t.hasImage = false
+	t.imageHash = [32]byte{}
 }
 
 // finishWrite ends write suppression. On failure the next observation
@@ -367,6 +560,19 @@ func (t *tracker) noteText(text string) {
 	t.mu.Lock()
 	t.hasText = true
 	t.textHash = hashText(text)
+	t.mu.Unlock()
+}
+
+// noteImage updates only the image baseline, used when the initial or
+// re-synchronised snapshot must not be reported as a fresh copy.
+func (t *tracker) noteImage(png []byte) {
+	if !IsPNG(png) {
+		return
+	}
+	hash := hashPayload("image", png)
+	t.mu.Lock()
+	t.hasImage = true
+	t.imageHash = hash
 	t.mu.Unlock()
 }
 
@@ -562,11 +768,19 @@ func runWrite(ctx context.Context, stdin []byte, name string, args ...string) er
 
 // runCommand executes one clipboard helper with a timeout and bounded output.
 func runCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
+	out, _, err := runCommandLimited(ctx, maxOutput, name, args...)
+	return out, err
+}
+
+// runCommandLimited is runCommand with an explicit output cap. The caller can
+// tell a complete result from one that hit the cap, which matters for binary
+// payloads such as PNG.
+func runCommandLimited(ctx context.Context, limit int, name string, args ...string) ([]byte, bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if _, err := exec.LookPath(name); err != nil {
-		return nil, fmt.Errorf("clip: %s not found: %w", name, err)
+		return nil, false, fmt.Errorf("clip: %s not found: %w", name, err)
 	}
 	runCtx, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
@@ -575,34 +789,38 @@ func runCommand(ctx context.Context, name string, args ...string) ([]byte, error
 	// A forked owner can inherit our pipes; do not wait on them longer than
 	// the command itself.
 	cmd.WaitDelay = 200 * time.Millisecond
-	stdout := &cappedBuffer{max: maxOutput}
+	stdout := &cappedBuffer{max: limit}
 	stderr := &cappedBuffer{max: 4096}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 
 	if err := cmd.Run(); err != nil {
 		if message := strings.TrimSpace(stderr.String()); message != "" {
-			return nil, fmt.Errorf("clip: %s: %w: %s", name, err, message)
+			return nil, false, fmt.Errorf("clip: %s: %w: %s", name, err, message)
 		}
-		return nil, fmt.Errorf("clip: %s: %w", name, err)
+		return nil, false, fmt.Errorf("clip: %s: %w", name, err)
 	}
-	return stdout.Bytes(), nil
+	return stdout.Bytes(), stdout.dropped, nil
 }
 
 // cappedBuffer drains all output but keeps at most max bytes, so a hostile or
 // huge clipboard cannot exhaust memory.
 type cappedBuffer struct {
-	buf bytes.Buffer
-	max int
+	buf     bytes.Buffer
+	max     int
+	dropped bool
 }
 
 func (c *cappedBuffer) Write(p []byte) (int, error) {
 	if room := c.max - c.buf.Len(); room > 0 {
 		if len(p) > room {
 			_, _ = c.buf.Write(p[:room])
+			c.dropped = true
 		} else {
 			_, _ = c.buf.Write(p)
 		}
+	} else if len(p) > 0 {
+		c.dropped = true
 	}
 	return len(p), nil
 }

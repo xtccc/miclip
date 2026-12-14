@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -197,6 +198,26 @@ func TestGetDeleteClear(t *testing.T) {
 	}
 	if id := addTestEntry(t, s, Entry{Kind: KindText, Text: "after"}); id != 1 {
 		t.Fatalf("id after Clear = %d, want 1", id)
+	}
+}
+
+func TestImageBlobPersists(t *testing.T) {
+	s := openTestStore(t)
+	blob := append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, []byte("IHDR payload")...)
+	id := addTestEntry(t, s, Entry{Kind: KindImage, Blob: blob, Source: "local"})
+
+	entries, err := s.List("", 0)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(entries) != 1 || entries[0].ID != id {
+		t.Fatalf("List = %+v", entries)
+	}
+	if entries[0].Kind != KindImage || !bytes.Equal(entries[0].Blob, blob) {
+		t.Fatalf("image entry blob = %q, want %q", entries[0].Blob, blob)
+	}
+	if entries[0].Preview != "[image]" {
+		t.Fatalf("image preview without explicit preview = %q, want [image]", entries[0].Preview)
 	}
 }
 
