@@ -12,6 +12,10 @@ Electron, a few MB binary.
 
 ![MiClip history window](docs/screenshots/main.png)
 
+Windows 10 (bridged VM, connected to two Xiaomi devices):
+
+![MiClip on Windows 10](docs/screenshots/windows.png)
+
 ## Features
 
 - Bidirectional text clipboard between the PC and a Xiaomi phone/tablet on the

@@ -10,6 +10,10 @@ MiClip 用 Go + [MyGo](https://mygo.run) 原生 UI 编写：没有 WebView、没
 
 ![MiClip 历史窗口](docs/screenshots/main.png)
 
+Windows 10（桥接虚拟机，已连接两台小米设备）：
+
+![MiClip on Windows 10](docs/screenshots/windows.png)
+
 ## 功能
 
 - 局域网内电脑与小米手机/平板双向同步文本（HyperOS / 小米互联）。
