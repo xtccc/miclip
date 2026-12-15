@@ -1,6 +1,6 @@
 pkgbase = miclip-bin
 	pkgdesc = Xiaomi HyperConnect clipboard, history, and KDE Dolphin share menu integration
-	pkgver = 0.1.3
+	pkgver = 0.1.4
 	pkgrel = 1
 	url = https://github.com/xtccc/miclip
 	arch = x86_64
@@ -20,7 +20,7 @@ pkgbase = miclip-bin
 	conflicts = miclip
 	options = !strip
 	options = !debug
-	source = https://github.com/xtccc/miclip/releases/download/v0.1.3/miclip-0.1.3-linux-amd64.tar.gz
-	sha256sums = 4b576960a78093267d95f8511c3fc7ae6a1d2b521600c0fe3ebd5ab32587a9a5
+	source = https://github.com/xtccc/miclip/releases/download/v0.1.4/miclip-0.1.4-linux-amd64.tar.gz
+	sha256sums = 97af4ae4d97a4a23ba664db9ecbb32f45efa45516e68e1bf7424eb5435a04f8b
 
 pkgname = miclip-bin
