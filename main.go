@@ -32,7 +32,13 @@ type desktop struct {
 func main() {
 	// The name also picks PathUserData (~/.config/MiClip).
 	mygo.App.SetName("MiClip")
+	if !mygo.App.RequestSingleInstanceLock() {
+		return
+	}
 	d := &desktop{}
+	mygo.App.OnSecondInstance(func(args []string, workingDir string) {
+		d.showMain()
+	})
 	mygo.App.WhenReady(d.ready)
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
