@@ -40,8 +40,12 @@ Windows 10（桥接虚拟机，已连接两台小米设备）：
 | --- | --- |
 | Debian / Ubuntu | `miclip_*_amd64.deb` |
 | Fedora / openSUSE | `miclip-*.x86_64.rpm` |
+| Arch Linux | `yay -S miclip-bin` 或 `paru -S miclip-bin` — [AUR `miclip-bin`](https://aur.archlinux.org/packages/miclip-bin) |
 | 通用 Linux | `miclip-*-linux-amd64.tar.gz`（内含 `install.sh`） |
 | Windows | `miclip-setup-*-amd64.exe` |
+
+Arch Linux 通过 AUR 包 `miclip-bin` 原生支持（非 Arch 官方仓库）；该包会安装
+MiClip 应用及 KDE Dolphin 分享插件，并自动处理 Qt/KF6 Purpose 依赖。
 
 Linux 运行要求：GTK 4.14+、支持 StatusNotifierItem 的托盘（KDE，或装了扩展的
 GNOME）；Wayland 文件还需要 `wl-clipboard`。
