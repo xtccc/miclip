@@ -53,6 +53,8 @@ type App struct {
 	OnCloseLogin func()
 	// OnPauseChanged lets the tray update its menu.
 	OnPauseChanged func(paused bool)
+	// OnSendFiles opens the file picker and sends selected files to the phone.
+	OnSendFiles func()
 	// OnNotify shows a desktop notification (main thread).
 	OnNotify func(title, body string)
 	// OnQuit quits the app from Cmd/Ctrl+Q.

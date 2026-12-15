@@ -123,6 +123,12 @@ func (a *App) mainTopBar() {
 			ui.Text(a.statusText).Style(statusTextStyle)
 		})
 		ui.Popover(pill, a.devicesOpen, a.devicePanel)
+		ui.Button("发送文件到手机").Style(compactButton).Tooltip("选择文件并发送到已连接的手机").
+			OnClick(func() {
+				if a.OnSendFiles != nil {
+					a.OnSendFiles()
+				}
+			})
 		ui.Button(a.pauseLabel).Style(compactButton).Tooltip("暂停或恢复与手机的剪贴板同步").
 			OnClick(a.TogglePause)
 		ui.Button(a.accountLabel).Style(compactButton).Tooltip("扫码登录，或导入 mi-clip 的凭据").

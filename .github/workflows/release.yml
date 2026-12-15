@@ -20,7 +20,7 @@ jobs:
       - name: Install packaging tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y nsis rpm
+          sudo apt-get install -y nsis rpm cmake g++ extra-cmake-modules qt6-base-dev libkf6purpose-dev libkf6coreaddons-dev
 
       - name: Check version matches the tag
         run: |
@@ -34,7 +34,7 @@ jobs:
         run: go test ./...
 
       - name: Build Linux (deb, rpm, tar.gz)
-        run: go tool mygo build -platform linux/amd64,linux/arm64
+        run: ./build.sh linux
 
       - name: Build Windows (exe + NSIS setup)
         run: go tool mygo build -platform windows/amd64

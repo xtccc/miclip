@@ -27,6 +27,7 @@ Windows 10（桥接虚拟机，已连接两台小米设备）：
 - 小米账号扫码登录一次，凭据保存在本机，之后复用。
 - 可导入已有 `mi-clip` 的登录态，不用重新扫码。
 - 托盘图标、连接状态、暂停同步。
+- KDE Dolphin：选中文件右键 → 分享 →「通过 MiClip 发送到手机…」（Purpose 插件，deb/rpm/PKGBUILD 和 AUR 包会一并安装）。
 - KDE Plasma：通过 Klipper 读写，Wayland 原生复制在后台也能拿到；文件列表通过
   `ext-data-control` 读取，X11 回退 `xclip`。
 - Windows：文本剪贴板与历史（暂不支持文件列表与图片）。

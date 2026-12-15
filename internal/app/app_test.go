@@ -170,6 +170,18 @@ func TestMainViewPauseToggle(t *testing.T) {
 	}
 }
 
+func TestMainViewSendFilesButton(t *testing.T) {
+	a, _, tt := newViewApp(t, testEntry(1, "一", time.Now()))
+	calls := 0
+	a.OnSendFiles = func() { calls++ }
+	if err := tt.Click("发送文件到手机"); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("send file callback called %d times, want 1", calls)
+	}
+}
+
 func TestMainViewShowsLastError(t *testing.T) {
 	fake := &fakeService{logged: true, status: lyraStatusWithError("同步不可用：无法连接手机")}
 	a := NewApp(fake)

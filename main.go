@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -27,6 +28,26 @@ type desktop struct {
 
 	quitting     bool
 	notification *mygo.Notification
+	pendingSend  []string
+}
+
+// sendFilesFromArgs extracts file paths from `--send-files <path>...` or
+// `--send-files=<path>` command-line arguments.
+func sendFilesFromArgs(args []string) []string {
+	var paths []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--send-files":
+			paths = append(paths, args[i+1:]...)
+			return paths
+		case strings.HasPrefix(arg, "--send-files="):
+			if path := strings.TrimPrefix(arg, "--send-files="); path != "" {
+				paths = append(paths, path)
+			}
+		}
+	}
+	return paths
 }
 
 func main() {
@@ -35,8 +56,12 @@ func main() {
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
 	}
-	d := &desktop{}
+	d := &desktop{pendingSend: sendFilesFromArgs(os.Args[1:])}
 	mygo.App.OnSecondInstance(func(args []string, workingDir string) {
+		if paths := sendFilesFromArgs(args); len(paths) > 0 {
+			go d.sendFiles(paths)
+			return
+		}
 		d.showMain()
 	})
 	mygo.App.WhenReady(d.ready)
@@ -79,6 +104,7 @@ func (d *desktop) ready() {
 	d.app.OnOpenLogin = d.showLogin
 	d.app.OnCloseLogin = d.closeLogin
 	d.app.OnPauseChanged = func(bool) { d.installTrayMenu() }
+	d.app.OnSendFiles = func() { go d.pickAndSendFiles() }
 	d.app.OnNotify = d.notify
 	d.app.OnQuit = d.quit
 
@@ -98,6 +124,11 @@ func (d *desktop) ready() {
 	d.createTray()
 	go d.start(ctx)
 	go d.tick(ctx)
+	if len(d.pendingSend) > 0 {
+		paths := d.pendingSend
+		d.pendingSend = nil
+		go d.sendFiles(paths)
+	}
 }
 
 func (d *desktop) start(ctx context.Context) {
@@ -250,12 +281,10 @@ func (d *desktop) installTrayMenu() {
 	d.tray.SetMenu(d.trayMenu())
 }
 
-// pickAndSendFiles lets the user pick a connected phone (when several are
-// online) and files in the system's native dialogs, then sends them with
-// native Mi Share. Completion and failures surface as notifications.
-func (d *desktop) pickAndSendFiles() {
+// connectedTargets returns the currently connected phones/tablets.
+func (d *desktop) connectedTargets() []lyra.Device {
 	if d.ctrl == nil {
-		return
+		return nil
 	}
 	var targets []lyra.Device
 	for _, device := range d.ctrl.Status().Devices {
@@ -263,33 +292,104 @@ func (d *desktop) pickAndSendFiles() {
 			targets = append(targets, device)
 		}
 	}
+	return targets
+}
+
+// waitConnectedTargets polls briefly so a send launched while MiClip is
+// still connecting does not fail immediately.
+func (d *desktop) waitConnectedTargets(timeout time.Duration) []lyra.Device {
+	deadline := time.Now().Add(timeout)
+	for {
+		if targets := d.connectedTargets(); len(targets) > 0 {
+			return targets
+		}
+		if time.Now().After(deadline) {
+			return nil
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// chooseTarget lets the user pick one of the connected devices; a single
+// target is returned directly without a dialog.
+func (d *desktop) chooseTarget(targets []lyra.Device) (string, bool) {
+	if len(targets) == 0 {
+		return "", false
+	}
+	if len(targets) == 1 {
+		return targets[0].ID, true
+	}
+	buttons := make([]string, 0, len(targets)+1)
+	for _, device := range targets {
+		name := device.Name
+		if name == "" {
+			name = device.ID
+		}
+		buttons = append(buttons, name)
+	}
+	buttons = append(buttons, "取消")
+	result, err := mygo.Dialog.Message(mygo.MessageOptions{
+		Parent:       d.main,
+		Type:         mygo.MessageQuestion,
+		Title:        "发送文件到手机",
+		Message:      "选择接收文件的手机",
+		Buttons:      buttons,
+		CancelButton: len(buttons) - 1,
+	})
+	if err != nil || result.Button < 0 || result.Button >= len(targets) {
+		return "", false
+	}
+	return targets[result.Button].ID, true
+}
+
+// submitShareFiles sends already-selected paths to the chosen phone.
+func (d *desktop) submitShareFiles(target string, paths []string) {
+	d.notify("发送文件到手机", fmt.Sprintf("正在向手机发送 %d 个文件，请在手机上确认…", len(paths)))
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+		defer cancel()
+		if err := d.ctrl.SendFiles(ctx, target, paths); err != nil {
+			log.Printf("MiClip: share send: %v", err)
+			d.notify("发送文件到手机失败", err.Error())
+			return
+		}
+		d.notify("文件已发送到手机", fmt.Sprintf("已发送 %d 个文件", len(paths)))
+	}()
+}
+
+// sendFiles sends the given paths, waiting briefly for a phone connection
+// when launched from an external caller (such as Dolphin's Share menu).
+func (d *desktop) sendFiles(paths []string) {
+	if d.ctrl == nil || len(paths) == 0 {
+		return
+	}
+	targets := d.waitConnectedTargets(15 * time.Second)
 	if len(targets) == 0 {
 		d.notify("发送文件到手机", "尚未连接手机，请先登录并等待手机上线")
 		return
 	}
-	target := ""
-	if len(targets) > 1 {
-		buttons := make([]string, 0, len(targets)+1)
-		for _, device := range targets {
-			name := device.Name
-			if name == "" {
-				name = device.ID
-			}
-			buttons = append(buttons, name)
-		}
-		buttons = append(buttons, "取消")
-		result, err := mygo.Dialog.Message(mygo.MessageOptions{
-			Parent:       d.main,
-			Type:         mygo.MessageQuestion,
-			Title:        "发送文件到手机",
-			Message:      "选择接收文件的手机",
-			Buttons:      buttons,
-			CancelButton: len(buttons) - 1,
-		})
-		if err != nil || result.Button < 0 || result.Button >= len(targets) {
-			return
-		}
-		target = targets[result.Button].ID
+	target, ok := d.chooseTarget(targets)
+	if !ok {
+		return
+	}
+	d.submitShareFiles(target, paths)
+}
+
+// pickAndSendFiles lets the user pick a connected phone (when several are
+// online) and files in the system's native dialogs, then sends them with
+// native Mi Share. Completion and failures surface as notifications.
+func (d *desktop) pickAndSendFiles() {
+	if d.ctrl == nil {
+		return
+	}
+	targets := d.connectedTargets()
+	if len(targets) == 0 {
+		d.notify("发送文件到手机", "尚未连接手机，请先登录并等待手机上线")
+		return
+	}
+	target, ok := d.chooseTarget(targets)
+	if !ok {
+		return
 	}
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 		Parent:      d.main,
@@ -306,17 +406,7 @@ func (d *desktop) pickAndSendFiles() {
 	if len(paths) == 0 {
 		return
 	}
-	d.notify("发送文件到手机", fmt.Sprintf("正在向手机发送 %d 个文件，请在手机上确认…", len(paths)))
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-		defer cancel()
-		if err := d.ctrl.SendFiles(ctx, target, paths); err != nil {
-			log.Printf("MiClip: share send: %v", err)
-			d.notify("发送文件到手机失败", err.Error())
-			return
-		}
-		d.notify("文件已发送到手机", fmt.Sprintf("已发送 %d 个文件", len(paths)))
-	}()
+	d.submitShareFiles(target, paths)
 }
 
 func (d *desktop) quit() {

@@ -1,0 +1,24 @@
+{
+    "KPlugin": {
+        "Authors": [
+            {
+                "Email": "small_parking@outlook.com",
+                "Name": "xtccc"
+            }
+        ],
+        "Category": "Utilities",
+        "Description": "Send files to your phone with MiClip",
+        "Description[zh_CN]": "通过 MiClip 发送文件到手机",
+        "Icon": "document-send",
+        "License": "MIT",
+        "Name": "MiClip",
+        "Name[zh_CN]": "MiClip"
+    },
+    "X-Purpose-ActionDisplay": "Send via MiClip…",
+    "X-Purpose-ActionDisplay[zh_CN]": "通过 MiClip 发送到手机…",
+    "X-Purpose-Configuration": [],
+    "X-Purpose-Constraints": [],
+    "X-Purpose-PluginTypes": [
+        "Export"
+    ]
+}

@@ -39,6 +39,8 @@ Windows 10 (bridged VM, connected to two Xiaomi devices):
 - One-time QR login with your Xiaomi account; credentials stay on this machine.
 - Can import an existing `mi-clip` login, so you do not have to scan again.
 - Tray icon, connection status, pause sync.
+- KDE Dolphin: right-click selected files → Share → “Send via MiClip…” (Purpose
+  plugin, installed by the deb/rpm/PKGBUILD packages and AUR package).
 - KDE Plasma: reads/writes through Klipper, so native Wayland copies work in
   the background. Wayland file lists (`text/uri-list`) are read through
   `ext-data-control`; X11 falls back to `xclip`.
