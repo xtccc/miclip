@@ -45,6 +45,8 @@ type App struct {
 	post    func(func())
 	mainCtx *ui.Context
 
+	version string
+
 	subscribed bool
 
 	// OnOpenLogin shows or focuses the login window. OnCloseLogin closes it
@@ -86,6 +88,11 @@ func NewApp(ctrl Service) *App {
 		loginError:   ui.NewSignal(""),
 		loginBusy:    ui.NewSignal(true),
 	}
+}
+
+// SetVersion sets the application version shown in the footer.
+func (a *App) SetVersion(v string) {
+	a.version = strings.TrimSpace(v)
 }
 
 // SetContext is the lifetime context login runs under. Call before opening

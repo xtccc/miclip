@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	_ "embed"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
@@ -17,6 +19,22 @@ import (
 	"github.com/xtccc/miclip/internal/app"
 	"github.com/xtccc/miclip/internal/lyra"
 )
+
+//go:embed mygo.json
+var packageConfig []byte
+
+func buildVersion() string {
+	if v := strings.TrimSpace(mygo.App.Version()); v != "" {
+		return v
+	}
+	var cfg struct {
+		Version string `json:"version"`
+	}
+	if json.Unmarshal(packageConfig, &cfg) == nil {
+		return strings.TrimSpace(cfg.Version)
+	}
+	return ""
+}
 
 type desktop struct {
 	app    *app.App
@@ -88,6 +106,7 @@ func (d *desktop) ready() {
 
 	d.ctrl = app.NewController(app.Options{Dir: dir})
 	d.app = app.NewApp(d.ctrl)
+	d.app.SetVersion(buildVersion())
 	d.app.SetContext(ctx)
 
 	d.main = mygo.NewWindow(mygo.WindowOptions{

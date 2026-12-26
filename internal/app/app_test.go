@@ -182,6 +182,15 @@ func TestMainViewSendFilesButton(t *testing.T) {
 	}
 }
 
+func TestMainViewShowsVersion(t *testing.T) {
+	a, _, _ := newViewApp(t)
+	a.SetVersion("v0.1.6")
+	tt := ui.NewTester(a.MainView, 720, 560)
+	if !tt.HasText("v0.1.6") {
+		t.Fatalf("version missing, texts %q", tt.Texts())
+	}
+}
+
 func TestMainViewShowsLastError(t *testing.T) {
 	fake := &fakeService{logged: true, status: lyraStatusWithError("同步不可用：无法连接手机")}
 	a := NewApp(fake)

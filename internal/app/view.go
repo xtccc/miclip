@@ -213,6 +213,10 @@ func (a *App) entryRow(e store.Entry, r ui.ListRow) {
 func (a *App) mainFooter() {
 	ui.Row().Style(footerBarStyle).Children(func() {
 		ui.Text(a.countText).Style(footerTextStyle)
+		if v := strings.TrimPrefix(a.version, "v"); v != "" {
+			ui.Text("·").Style(footerTextStyle)
+			ui.Text("v" + v).Style(footerTextStyle).Tooltip("MiClip 版本")
+		}
 		ui.Spacer()
 		ui.Show(func() bool { return a.lastError.Get() != "" }, func() {
 			ui.Text(a.lastError).Style(errorTextStyle).Tooltip(a.lastError)
