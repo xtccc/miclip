@@ -450,6 +450,25 @@ func parseStreamOffer(input []byte) (streamOffer, bool, error) {
 	return out, true, nil
 }
 
+// streamResult reports the fate of one received stream back to the phone
+// sender (MiContPacketTransferState: 1 success). The native sender waits for
+// this receipt before announcing the next file.
+func streamResult(id uint32, result int32) ([]byte, error) {
+	fields := make([]byte, 0, 32)
+	var err error
+	if fields, err = appendTLV(fields, 3, 1, binary.BigEndian.AppendUint32(nil, id)); err != nil {
+		return nil, err
+	}
+	if fields, err = appendTLV(fields, 3, 2, binary.BigEndian.AppendUint32(nil, uint32(result))); err != nil {
+		return nil, err
+	}
+	express, err := tlvUnion(5, 0x100, fields)
+	if err != nil {
+		return nil, err
+	}
+	return shareSDKBytes(express)
+}
+
 // streamBegin acknowledges a stream offer and selects transfer mode 2 (the
 // separate TCP data socket).
 func streamBegin(id uint32) ([]byte, error) {

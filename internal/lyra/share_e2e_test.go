@@ -30,8 +30,10 @@ type shareTestFile struct {
 type phoneOutStream struct {
 	id        uint32
 	index     int
+	announced bool
 	requested bool
 	sent      bool
+	acked     bool
 }
 
 type phoneInboundSender struct {
@@ -49,6 +51,9 @@ type phoneInboundSender struct {
 	stopBeforePort  bool
 	badOfferName    string
 	badRecordOffset bool
+	// sequential emulates the native phone sender, which announces the next
+	// file only after the computer acknowledges the previous stream.
+	sequential bool
 
 	mainCh chan shareMainFrame
 	udpIn  chan []byte
@@ -499,6 +504,8 @@ func (s *phoneInboundSender) handleSealed(plaintext []byte) error {
 		return nil
 	case 4:
 		return s.handleStreamBegin(inner.value)
+	case 5:
+		return s.handleStreamResult(inner.value)
 	}
 	return fmt.Errorf("phone: unexpected express tag %d", inner.tag)
 }
@@ -553,6 +560,96 @@ func (s *phoneInboundSender) buildManifest() ([]byte, error) {
 	return encodeShareRequest("Test phone", s.task, files)
 }
 
+func (s *phoneInboundSender) announceStream(index int) error {
+	stream := &s.streams[index]
+	file := s.files[stream.index]
+	mime := file.mime
+	if mime == "" {
+		mime = "application/octet-stream"
+	}
+	offerFields := make([]byte, 0, 128)
+	offerFields, _ = appendTLV(offerFields, 3, 0, binary.BigEndian.AppendUint32(nil, 0))
+	offerFields, _ = appendTLV(offerFields, 3, 1, binary.BigEndian.AppendUint32(nil, stream.id))
+	offerFields, _ = appendTLV(offerFields, 4, 2, binary.BigEndian.AppendUint64(nil, uint64(len(file.data))))
+	offerFields, _ = appendTLV(offerFields, 5, 3, []byte(mime))
+	name := file.name
+	if s.badOfferName != "" && index == 0 {
+		name = s.badOfferName
+	}
+	offerFields, _ = appendTLV(offerFields, 5, 4, []byte(name))
+	offerFields, _ = appendTLV(offerFields, 5, 5, []byte(fmt.Sprintf("file_id_%d", stream.index)))
+	express, err := tlvUnion(3, 0x100, offerFields)
+	if err != nil {
+		return err
+	}
+	wrapped, err := shareSDKBytes(express)
+	if err != nil {
+		return err
+	}
+	if err := s.sendSealed(wrapped); err != nil {
+		return err
+	}
+	stream.announced = true
+	return nil
+}
+
+func (s *phoneInboundSender) sendFinish() error {
+	finish, err := byteMessage(0, encodeShareFinish())
+	if err != nil {
+		return err
+	}
+	if err := s.sendSealed(finish); err != nil {
+		return err
+	}
+	s.finishSent = true
+	return nil
+}
+
+func (s *phoneInboundSender) handleStreamResult(value []byte) error {
+	fields, err := parseTLVNodes(value)
+	if err != nil {
+		return err
+	}
+	idBytes, err := tlvUniqueNode(fields, 1, 3)
+	if err != nil || len(idBytes) != 4 {
+		return errors.New("phone: stream result missing id")
+	}
+	id := binary.BigEndian.Uint32(idBytes)
+	resultBytes, err := tlvUniqueNode(fields, 2, 3)
+	if err != nil || len(resultBytes) != 4 {
+		return errors.New("phone: stream result missing state")
+	}
+	if result := int32(binary.BigEndian.Uint32(resultBytes)); result != 1 {
+		return fmt.Errorf("phone: stream %d rejected with %d", id, result)
+	}
+	for i := range s.streams {
+		stream := &s.streams[i]
+		if stream.id != id {
+			continue
+		}
+		if !stream.sent || !stream.requested {
+			return fmt.Errorf("phone: premature stream result for %d", id)
+		}
+		stream.acked = true
+		for next := range s.streams {
+			if !s.streams[next].announced {
+				if err := s.announceStream(next); err != nil {
+					return err
+				}
+				return s.pumpKCP()
+			}
+		}
+		if s.allStreamsSent() && !s.finishSent {
+			if err := s.sendFinish(); err != nil {
+				return err
+			}
+			return s.pumpKCP()
+		}
+		return nil
+	}
+	return fmt.Errorf("phone: stream result for unknown stream %d", id)
+}
+
 func (s *phoneInboundSender) handleControlMessage(message []byte) error {
 	command, _ := integerField(message, 1)
 	body, _ := bytesField(message, 2)
@@ -562,35 +659,18 @@ func (s *phoneInboundSender) handleControlMessage(message []byte) error {
 			return fmt.Errorf("phone: acceptance rejected: %w", err)
 		}
 		s.streams = nil
-		for index, file := range s.files {
+		for index := range s.files {
 			id := uint32(index + 1)
-			mime := file.mime
-			if mime == "" {
-				mime = "application/octet-stream"
-			}
-			offerFields := make([]byte, 0, 128)
-			offerFields, _ = appendTLV(offerFields, 3, 0, binary.BigEndian.AppendUint32(nil, 0))
-			offerFields, _ = appendTLV(offerFields, 3, 1, binary.BigEndian.AppendUint32(nil, id))
-			offerFields, _ = appendTLV(offerFields, 4, 2, binary.BigEndian.AppendUint64(nil, uint64(len(file.data))))
-			offerFields, _ = appendTLV(offerFields, 5, 3, []byte(mime))
-			name := file.name
-			if s.badOfferName != "" && index == 0 {
-				name = s.badOfferName
-			}
-			offerFields, _ = appendTLV(offerFields, 5, 4, []byte(name))
-			offerFields, _ = appendTLV(offerFields, 5, 5, []byte(fmt.Sprintf("file_id_%d", index)))
-			express, err := tlvUnion(3, 0x100, offerFields)
-			if err != nil {
-				return err
-			}
-			wrapped, err := shareSDKBytes(express)
-			if err != nil {
-				return err
-			}
-			if err := s.sendSealed(wrapped); err != nil {
-				return err
-			}
 			s.streams = append(s.streams, phoneOutStream{id: id, index: index})
+		}
+		limit := len(s.streams)
+		if s.sequential {
+			limit = 1
+		}
+		for index := 0; index < limit; index++ {
+			if err := s.announceStream(index); err != nil {
+				return err
+			}
 		}
 		return s.pumpKCP()
 	case 8:
@@ -662,14 +742,9 @@ func (s *phoneInboundSender) handleStreamBegin(value []byte) error {
 		}
 		stream.sent = true
 		if s.allStreamsSent() && !s.finishSent {
-			finish, err := byteMessage(0, encodeShareFinish())
-			if err != nil {
+			if err := s.sendFinish(); err != nil {
 				return err
 			}
-			if err := s.sendSealed(finish); err != nil {
-				return err
-			}
-			s.finishSent = true
 		}
 		return s.pumpKCP()
 	}
@@ -821,6 +896,44 @@ func TestFakePhoneInboundShareReceive(t *testing.T) {
 	// The fake sender's view of the exchange.
 	if !sender.replyVerified || !sender.serviceAccepted || !sender.finishSent {
 		t.Fatalf("sender state: verified=%v accepted=%v finish=%v", sender.replyVerified, sender.serviceAccepted, sender.finishSent)
+	}
+	if client.shareBusy() {
+		t.Fatal("share slot still busy after completion")
+	}
+}
+
+func TestFakePhoneInboundShareSequentialStreams(t *testing.T) {
+	phone := newFakePhone(t, fakePhoneNoClipboard)
+	sender := newPhoneInboundSender(t, phone, sampleShareFiles())
+	sender.sequential = true
+	logs := &syncLogRecorder{}
+	recorder := &shareRecorder{events: make(chan ShareEvent, 256)}
+	receiveDir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	_, client := startSessionWithSharePhone(t, phone, logs, Options{
+		ReceiveDir: receiveDir,
+		OnShare:    recorder.callback,
+	})
+	defer cancel()
+	sender.start(ctx)
+
+	completed := waitForSharePhase(t, recorder.events, phone, sender.done, logs, ShareCompleted, 10*time.Second)
+	if completed.Direction != "in" || completed.FileCount != 2 {
+		t.Fatalf("completed event = %+v", completed)
+	}
+	for _, stream := range sender.streams {
+		if !stream.acked {
+			t.Fatalf("stream %d was not acknowledged\nlogs:\n%s", stream.id, logs.String())
+		}
+	}
+	if !sender.finishSent || !sender.completed {
+		t.Fatalf("sender state: finish=%v completed=%v\nlogs:\n%s", sender.finishSent, sender.completed, logs.String())
+	}
+	for i, file := range sampleShareFiles() {
+		data, err := os.ReadFile(filepath.Join(receiveDir, file.name))
+		if err != nil || !bytes.Equal(data, file.data) {
+			t.Fatalf("saved file %d mismatch (%d bytes): %v", i, len(data), err)
+		}
 	}
 	if client.shareBusy() {
 		t.Fatal("share slot still busy after completion")

@@ -899,6 +899,16 @@ func (e *shareReceiverEngine) processTCP() error {
 			e.saved[entry.index] = true
 			e.savedPaths[entry.index] = savedPath
 			e.logf("lyra: share: verified end record and committed %q (stream %d)", e.expected[entry.index].name, entry.id)
+			message, err := streamResult(entry.id, 1)
+			if err != nil {
+				return err
+			}
+			if err := e.sendSealed(message); err != nil {
+				return err
+			}
+			if err := e.pumpKCP(); err != nil {
+				return err
+			}
 		}
 		e.lastActivity = time.Now()
 		e.emitProgress()
