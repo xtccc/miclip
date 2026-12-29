@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/xtccc/miclip/internal/lyra"
@@ -29,6 +30,13 @@ type App struct {
 	now         *ui.Signal[time.Time]
 
 	confirmClear *ui.Signal[bool]
+
+	// historyList is the virtual history list of the main window, and
+	// historyLoaded records that Refresh has a previous snapshot to compare
+	// with when a new record arrives.
+	historyList   *ui.ListElement[store.Entry, int64]
+	historyLoaded bool
+	entriesBefore []store.Entry
 
 	// Login window state.
 	loginStatus *ui.Signal[string]
@@ -145,6 +153,13 @@ func (a *App) Refresh() {
 		return
 	}
 	a.entries.Set(a.ctrl.Entries(""))
+	entries := a.entries.Peek()
+	added := a.historyLoaded && hasNewEntry(a.entriesBefore, entries)
+	a.historyLoaded = true
+	a.entriesBefore = entries
+	if added && strings.TrimSpace(a.query.Peek()) == "" && a.historyList != nil && a.historyList.Valid() {
+		a.historyList.ScrollTo(0, style.Start, ui.Smooth)
+	}
 	a.paused.Set(a.ctrl.Paused())
 	a.loggedIn.Set(a.ctrl.LoggedIn())
 	st := a.ctrl.Status()

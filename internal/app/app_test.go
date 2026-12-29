@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -264,6 +265,51 @@ func TestIncomingTextNotifiesOnlyWhenUnfocused(t *testing.T) {
 	a.handleEvent(Event{Kind: EventRefresh})
 	if title != "" {
 		t.Errorf("refresh notified: %q", title)
+	}
+}
+
+func TestHasNewEntry(t *testing.T) {
+	old := []store.Entry{testEntry(3, "三", time.Now()), testEntry(2, "二", time.Now())}
+	if !hasNewEntry(old, append([]store.Entry{testEntry(4, "四", time.Now())}, old...)) {
+		t.Error("inserted entry not detected as new")
+	}
+	if hasNewEntry(old, old[1:]) {
+		t.Error("deletion reported as a new entry")
+	}
+	if hasNewEntry(old, old) {
+		t.Error("unchanged history reported as new")
+	}
+	if hasNewEntry(old, nil) {
+		t.Error("empty history reported as new")
+	}
+}
+
+func TestMainViewAutoScrollsToNewEntry(t *testing.T) {
+	now := time.Date(2026, 12, 14, 15, 30, 0, 0, time.Local)
+	entries := make([]store.Entry, 30)
+	for i := range entries {
+		entries[i] = testEntry(int64(30-i), fmt.Sprintf("历史记录 %02d", i), now.Add(-time.Duration(i)*time.Minute))
+	}
+	a, fake, tt := newViewApp(t, entries...)
+	tt.Scroll(ui.Point{X: 400, Y: 300}, 0, 900)
+	tt.Advance(50 * time.Millisecond)
+	onscreen := func(text string) bool {
+		r, ok := tt.Find(text)
+		return ok && r.Y >= 0 && r.Y+r.H <= 560
+	}
+	if onscreen("历史记录 00") {
+		t.Fatalf("setup: first row still visible")
+	}
+
+	fake.mu.Lock()
+	fake.entries = append([]store.Entry{testEntry(100, "新的剪贴板记录", now.Add(time.Minute))}, fake.entries...)
+	fake.mu.Unlock()
+	a.handleEvent(Event{Kind: EventRefresh})
+	tt.Advance(time.Second)
+
+	if !onscreen("新的剪贴板记录") {
+		r, ok := tt.Find("新的剪贴板记录")
+		t.Fatalf("new entry not scrolled into view: ok=%v rect=%v", ok, r)
 	}
 }
 

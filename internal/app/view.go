@@ -155,7 +155,7 @@ func (a *App) mainHistory() {
 	empty := func() bool { return len(a.filtered()) == 0 }
 	ui.Box().Style(historyAreaStyle).Children(func() {
 		ui.Show(empty, a.emptyState, func() {
-			ui.List(a.filtered, func(e store.Entry) int64 { return e.ID }, a.entryRow).
+			a.historyList = ui.List(a.filtered, func(e store.Entry) int64 { return e.ID }, a.entryRow).
 				EstimatedRowHeight(82).
 				Overscan(4).
 				Label("剪贴板历史")
@@ -165,6 +165,28 @@ func (a *App) mainHistory() {
 
 func (a *App) filtered() []store.Entry {
 	return FilterEntries(a.entries.Get(), a.query.Get())
+}
+
+// hasNewEntry reports whether entries contains an ID that was not in before.
+// The history is newest first, so a new clipboard record appears at the top;
+// deletions only remove IDs and never count as additions.
+func hasNewEntry(before, entries []store.Entry) bool {
+	if len(entries) == 0 {
+		return false
+	}
+	if len(before) == 0 {
+		return true
+	}
+	seen := make(map[int64]bool, len(before))
+	for _, e := range before {
+		seen[e.ID] = true
+	}
+	for _, e := range entries {
+		if !seen[e.ID] {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *App) emptyState() {
