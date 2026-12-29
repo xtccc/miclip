@@ -119,9 +119,20 @@ func New(opts Options) *Client {
 	}
 }
 
+var debugLogging bool
+
+// SetDebug enables verbose protocol diagnostics through the client's logger.
+func SetDebug(enabled bool) { debugLogging = enabled }
+
 func (c *Client) logf(format string, args ...any) {
 	if c != nil && c.opts.Logf != nil {
 		c.opts.Logf(format, args...)
+	}
+}
+
+func (c *Client) debugf(format string, args ...any) {
+	if debugLogging {
+		c.logf(format, args...)
 	}
 }
 

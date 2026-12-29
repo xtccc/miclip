@@ -679,6 +679,35 @@ func TestIncomingShareFileStore(t *testing.T) {
 	}
 }
 
+func TestShareDirectoryAllowsSymlinkToRealDirectory(t *testing.T) {
+	root := t.TempDir()
+	realDir := filepath.Join(root, "real")
+	if err := os.Mkdir(realDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "Downloads")
+	if err := os.Symlink(realDir, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if err := shareDirectory(link); err != nil {
+		t.Fatalf("symlink to real directory rejected: %v", err)
+	}
+	file := filepath.Join(root, "not-a-dir")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := shareDirectory(file); err == nil {
+		t.Fatal("regular file accepted as receive directory")
+	}
+	broken := filepath.Join(root, "broken")
+	if err := os.Symlink(filepath.Join(root, "missing"), broken); err != nil {
+		t.Fatal(err)
+	}
+	if err := shareDirectory(broken); err == nil {
+		t.Fatal("broken symlink accepted as receive directory")
+	}
+}
+
 func TestShareStreamReceiverValidatesOrderAndEnd(t *testing.T) {
 	root := t.TempDir()
 	receiver, err := newShareStreamReceiver(7, 0, root, "sample.bin", 4)

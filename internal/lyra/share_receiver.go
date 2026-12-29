@@ -171,6 +171,8 @@ func (t *inboundShareTask) run() {
 }
 
 func (t *inboundShareTask) execute() error {
+	t.client.debugf("lyra: share[in]: start session=%s local=%d full=%08x peerID=%d service=%q receiveDir=%q localIP=%v peerIP=%v timeouts(phase=%s idle=%s)",
+		t.session.id, t.local, t.full, t.peerID, t.service, t.receiveDir, t.session.localIP(), t.session.peerIP(), shareInboundPhaseTimeout, shareReceiverIdleTimeout)
 	inner, err := encodeShareSyncReply(t.sessionKey, t.creds, t.uid, t.service)
 	if err != nil {
 		return err
@@ -233,6 +235,7 @@ func (t *inboundShareTask) finishEngine(res receiverResult) error {
 
 func (t *inboundShareTask) handleMain(frame shareMainFrame) error {
 	now := time.Now()
+	t.client.debugf("lyra: share[in]: main frame kind=0x%02x body=%d phase=%s", frame.kind, len(frame.body), t.phase)
 	switch frame.kind {
 	case 0x11:
 		env, err := decodeLogicalEnvelope(frame.body)
@@ -248,6 +251,7 @@ func (t *inboundShareTask) handleMain(frame shareMainFrame) error {
 			clear = decrypted
 		}
 		innerKind, _ := integerField(clear, 1)
+		t.client.debugf("lyra: share[in]: logical inner kind=%d len=%d encrypted=%v phase=%s", innerKind, len(clear), env.encrypted, t.phase)
 		switch innerKind {
 		case logicalKindSync:
 			// Duplicate of the initiating Sync; the credential reply was sent.
@@ -295,10 +299,13 @@ func (t *inboundShareTask) handleMain(frame shareMainFrame) error {
 		case logicalKindClose:
 			if engine := t.engineSnapshot(); engine != nil {
 				if engine.isCompleted() {
+					t.client.debugf("lyra: share[in]: phone closed channel after completion; phase=%s", t.phase)
 					return nil
 				}
+				t.client.logf("lyra: share[in]: phone closed channel before completion; phase=%s engineProgress=%d", t.phase, engine.progressValue())
 				return errors.New("lyra: phone closed the share channel before all files were saved")
 			}
+			t.client.debugf("lyra: share[in]: phone closed channel without engine; phase=%s", t.phase)
 			t.phase = shareInboundPhDone
 			return errors.New("lyra: phone closed the share channel")
 		case logicalKindAck:
@@ -315,28 +322,37 @@ func (t *inboundShareTask) handleMain(frame shareMainFrame) error {
 			}
 			return errors.New("lyra: bulk control arrived before authenticated file request")
 		}
+		t.client.debugf("lyra: share[in]: bulk control frame body=%d phase=%s", len(frame.body), t.phase)
 		clear, err := decodeShareControlPayload(frame.body, t.sessionKey)
 		if err != nil {
+			t.client.logf("lyra: share[in]: bulk control decrypt failed: %v", err)
 			return nil
 		}
 		control, err := decodeChannelControl(clear)
 		if err != nil {
+			t.client.logf("lyra: share[in]: bulk control decode failed: %v", err)
 			return nil
 		}
+		t.client.debugf("lyra: share[in]: bulk control kind=%d body=%d", control.kind, len(control.body))
 		if control.kind != 2 {
 			return nil
 		}
 		request, err := decodeSharePortRequest(control.body)
 		if err != nil {
+			t.client.logf("lyra: share[in]: port request decode failed: %v", err)
 			return err
 		}
 		if err := t.binding.verify(request); err != nil {
+			t.client.logf("lyra: share[in]: port request verification failed: %v", err)
 			return err
 		}
+		t.client.debugf("lyra: share[in]: verified port request clientID=%d localIP=%v peerIP=%v", request.clientID, t.session.localIP(), t.session.peerIP())
 		engine, err := newShareReceiverEngine(t.session.localIP(), t.session.peerIP(), t.receiveDir, request.transferKey, t)
 		if err != nil {
+			t.client.logf("lyra: share[in]: create receiver engine failed: %v", err)
 			return err
 		}
+		t.client.debugf("lyra: share[in]: receiver engine bound port tcp=%d udp=%d local=%v peer=%v", engine.port, engine.port, t.session.localIP(), t.session.peerIP())
 		response, err := encodeSharePortResponse(request.clientID, shareServerID, engine.port)
 		if err != nil {
 			engine.stop()
@@ -499,16 +515,30 @@ func (e *shareReceiverEngine) isCompleted() bool {
 	return e.completed
 }
 
+func (e *shareReceiverEngine) progressValue() uint64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.progress
+}
+
 func (e *shareReceiverEngine) logf(format string, args ...any) {
 	if e.client != nil {
 		e.client.logf(format, args...)
 	}
 }
 
+func (e *shareReceiverEngine) debugf(format string, args ...any) {
+	if e.client != nil {
+		e.client.debugf(format, args...)
+	}
+}
+
 func (e *shareReceiverEngine) serve() {
 	started := time.Now()
+	e.debugf("lyra: share[in]: engine serve started tcp=%d udp=%d receiveDir=%q", e.port, e.port, e.receiveDir)
 	res := receiverResult{}
 	runErr := e.runLoop(started)
+	e.debugf("lyra: share[in]: engine serve stopped err=%v saved=%d/%d progress=%d", runErr, len(e.saved), len(e.expected), e.progressValue())
 	if errors.Is(runErr, errShareEngineDone) {
 		runErr = nil
 	}
@@ -551,6 +581,7 @@ func (e *shareReceiverEngine) runLoop(started time.Time) error {
 			}
 		case conn := <-e.tcpConnCh:
 			if e.tcpConn != nil {
+				e.debugf("lyra: share[in]: extra TCP connection rejected (%s)", conn.RemoteAddr())
 				_ = conn.Close()
 				continue
 			}
@@ -559,16 +590,20 @@ func (e *shareReceiverEngine) runLoop(started time.Time) error {
 			e.logf("lyra: share: phone TCP data socket connected (%s)", conn.RemoteAddr())
 			go e.readTCP(conn)
 		case chunk := <-e.tcpIn:
+			e.debugf("lyra: share[in]: TCP read %d bytes (pending=%d)", len(chunk), len(e.tcpBuf))
 			e.tcpBuf = append(e.tcpBuf, chunk...)
 			if err := e.processTCP(); err != nil {
+				e.logf("lyra: share[in]: processTCP failed: %v", err)
 				return err
 			}
 		case <-e.tcpEOF:
+			e.debugf("lyra: share[in]: TCP EOF completed=%v saved=%d/%d buffered=%d", e.isCompleted(), len(e.saved), len(e.expected), len(e.tcpBuf))
 			if e.isCompleted() {
 				return errShareEngineDone
 			}
 			return errShareUnexpectedFrameEnd
 		case err := <-e.tcpErr:
+			e.logf("lyra: share[in]: TCP read error: %v", err)
 			return err
 		case now := <-ticker.C:
 			if err := e.tick(now); err != nil {
@@ -584,18 +619,31 @@ func (e *shareReceiverEngine) runLoop(started time.Time) error {
 func (e *shareReceiverEngine) readUDP() {
 	buffer := make([]byte, 65535)
 	var pinned *net.UDPAddr
+	rejected := 0
 	for {
 		n, source, err := e.udpConn.ReadFromUDP(buffer)
 		if err != nil {
+			if e.ctx.Err() == nil {
+				e.debugf("lyra: share[in]: UDP read error: %v", err)
+			}
 			return
 		}
 		if e.peerIP != nil && (source.IP == nil || !source.IP.Equal(e.peerIP)) {
+			if rejected < 3 {
+				rejected++
+				e.debugf("lyra: share[in]: UDP datagram from unexpected %s (want %v)", source, e.peerIP)
+			}
 			continue
 		}
 		if pinned == nil {
 			copyAddr := *source
 			pinned = &copyAddr
+			e.debugf("lyra: share[in]: UDP peer pinned to %s", source)
 		} else if source.Port != pinned.Port || !source.IP.Equal(pinned.IP) {
+			if rejected < 3 {
+				rejected++
+				e.debugf("lyra: share[in]: UDP datagram from unexpected %s (pinned %s)", source, pinned)
+			}
 			continue
 		}
 		data := make([]byte, n)
@@ -613,10 +661,15 @@ func (e *shareReceiverEngine) acceptTCP() {
 	for {
 		conn, err := e.tcpListener.Accept()
 		if err != nil {
+			if e.ctx.Err() == nil {
+				e.debugf("lyra: share[in]: TCP accept error: %v", err)
+			}
 			return
 		}
+		e.debugf("lyra: share[in]: TCP connection from %s", conn.RemoteAddr())
 		remote, ok := conn.RemoteAddr().(*net.TCPAddr)
 		if !ok || (e.peerIP != nil && (remote.IP == nil || !remote.IP.Equal(e.peerIP))) || delivered {
+			e.debugf("lyra: share[in]: TCP connection rejected ok=%v remote=%v peerIP=%v delivered=%v", ok, remote, e.peerIP, delivered)
 			_ = conn.Close()
 			continue
 		}
@@ -662,10 +715,12 @@ func (e *shareReceiverEngine) readTCP(conn net.Conn) {
 
 func (e *shareReceiverEngine) handleDatagram(datagram shareDatagram) error {
 	if err := validateBulkDatagram(datagram.data); err != nil {
+		e.debugf("lyra: share[in]: invalid UDP datagram from %s len=%d: %v", datagram.addr, len(datagram.data), err)
 		return err
 	}
 	now := time.Now()
 	if e.kcp == nil {
+		e.debugf("lyra: share[in]: first valid UDP datagram len=%d from %s", len(datagram.data), datagram.addr)
 		pinned := *datagram.addr
 		e.peerAddr = &pinned
 		e.kcp = newShareKCPLink()
@@ -722,8 +777,10 @@ func (e *shareReceiverEngine) handleMessage(message []byte) error {
 		e.lastActivity = time.Now()
 		branch, err := tlvFrame(plaintext)
 		if err != nil {
+			e.debugf("lyra: share[in]: sealed message TLV error: %v", err)
 			return nil
 		}
+		e.debugf("lyra: share[in]: sealed message kind=0x%x tag=%d len=%d", branch.kind, branch.tag, len(branch.value))
 		if branch.kind == 0x100 && branch.tag == 1 {
 			fields, err := parseTLVNodes(branch.value)
 			if err != nil {
@@ -768,8 +825,10 @@ func (e *shareReceiverEngine) handleMessage(message []byte) error {
 		return nil
 	}
 	if _, err := tlvFrame(message); err != nil {
+		e.debugf("lyra: share[in]: unsealed message is not a valid TLV (len=%d): %v", len(message), err)
 		return errShareUnexpectedFrameEnd
 	}
+	e.debugf("lyra: share[in]: unsealed message neither negotiation reply nor sealed data (len=%d)", len(message))
 	return errShareUnexpectedFrameEnd
 }
 
@@ -809,8 +868,10 @@ func (e *shareReceiverEngine) handleExpressData(data []byte) error {
 		}
 	}
 	if offer, ok, err := parseStreamOffer(data); err != nil {
+		e.debugf("lyra: share[in]: stream offer parse failed: %v", err)
 		return err
 	} else if ok {
+		e.debugf("lyra: share[in]: stream offer id=%d name=%q len=%d hasLength=%v", offer.id, offer.name, offer.length, offer.hasLength)
 		return e.handleStreamOffer(offer)
 	}
 	return nil
@@ -875,12 +936,15 @@ func (e *shareReceiverEngine) processTCP() error {
 			break
 		}
 		if len(e.dataKey) != 16 {
+			e.debugf("lyra: share[in]: TCP record %d bytes arrived before key negotiation", size)
 			return errors.New("lyra: file data arrived before key negotiation")
 		}
 		chunk, err := openShareRecord(e.dataKey, rest[:size])
 		if err != nil {
+			e.debugf("lyra: share[in]: open TCP record size=%d failed: %v", size, err)
 			return err
 		}
+		e.debugf("lyra: share[in]: TCP record stream=%d offset=%d data=%d", chunk.stream, chunk.offset, len(chunk.data))
 		var entry *engineStream
 		for _, candidate := range e.receivers {
 			if candidate.id == chunk.stream {
@@ -893,6 +957,7 @@ func (e *shareReceiverEngine) processTCP() error {
 		}
 		ended, savedPath, err := entry.receiver.push(chunk)
 		if err != nil {
+			e.logf("lyra: share[in]: push stream=%d offset=%d failed: %v", chunk.stream, chunk.offset, err)
 			return err
 		}
 		if ended {

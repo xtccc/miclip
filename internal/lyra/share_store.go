@@ -12,6 +12,7 @@ import (
 	"hash"
 	"math"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"unicode"
@@ -512,11 +513,18 @@ func shareDirectory(directory string) error {
 	} else if err != nil {
 		return err
 	}
-	info, err := os.Lstat(directory)
+	// XDG download folders are often symlinks (e.g. ~/Downloads -> ~/下载 ->
+	// /mnt/hdd/Downloads). Resolve them and verify the final target is a real
+	// directory rather than rejecting the symlink itself.
+	resolved, err := filepath.EvalSymlinks(directory)
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
 		return errors.New("lyra: receive location must be a real directory")
 	}
 	return nil

@@ -99,6 +99,7 @@ func setupLogging(dir string, debug bool) {
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
 	log.SetOutput(io.MultiWriter(f, os.Stderr))
 	clip.SetDebug(debug)
+	lyra.SetDebug(debug)
 	log.Printf("MiClip: logging to %s (debug=%v)", path, debug)
 }
 
