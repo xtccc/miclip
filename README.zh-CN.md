@@ -30,7 +30,7 @@ Windows 10（桥接虚拟机，已连接两台小米设备）：
 - KDE Dolphin：选中文件右键 → 分享 →「通过 MiClip 发送到手机…」（Purpose 插件，deb/rpm/PKGBUILD 和 AUR 包会一并安装）。
 - KDE Plasma：通过 Klipper 读写，Wayland 原生复制在后台也能拿到；文件列表通过
   `ext-data-control` 读取，X11 回退 `xclip`。
-- Windows：文本剪贴板与历史（暂不支持文件列表与图片）。
+- Windows：文本与图片剪贴板及历史（暂不支持文件列表）。
 
 ## 下载
 
@@ -93,7 +93,7 @@ MiClip 实现了手机系统互联服务使用的局域网协议：
 ## 限制
 
 - 单条内联文本最多 3072 字节；更长的文本会通过富文本 SDK 通道按需拉取。
-- 图片剪贴板只接受系统剪贴板提供的 PNG 目标（上限 32 MiB），不转换 BMP/JPEG 等其他格式；Windows 暂不支持图片。
+- 图片剪贴板上限 32 MiB；Linux 接受系统剪贴板提供的 PNG 目标，Windows 支持 CF_DIBV5、CF_DIB 与 PNG。
 - 敏感剪贴板过滤依赖 X11 `TARGETS` 的 `x-kde-passwordManagerHint` 标记，纯 Wayland 且无 `DISPLAY` 时不生效。
 - 首次发现需要手机解锁、账号一致。
 - 这是互操作性项目，不是小米官方客户端；HyperOS 升级可能导致失效。

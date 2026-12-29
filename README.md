@@ -44,7 +44,7 @@ Windows 10 (bridged VM, connected to two Xiaomi devices):
 - KDE Plasma: reads/writes through Klipper, so native Wayland copies work in
   the background. Wayland file lists (`text/uri-list`) are read through
   `ext-data-control`; X11 falls back to `xclip`.
-- Windows: text clipboard and history (no file lists or images yet).
+- Windows: text and image clipboard and history (no file lists yet).
 
 ## Download
 
@@ -112,8 +112,8 @@ The protocol notes live in [docs/protocol.md](docs/protocol.md).
 
 - Inline text is limited to 3072 bytes per item; longer rich content is fetched
   through the SDK channel on demand.
-- Image clipboard only accepts PNG advertised on the system clipboard (32 MiB
-  limit); other formats are not converted. Images are not supported on Windows.
+- Image clipboard is limited to 32 MiB; Linux accepts PNG advertised on the
+  system clipboard, Windows converts CF_DIBV5/CF_DIB and PNG.
 - Sensitive clipboard filtering relies on the X11 `TARGETS` atom
   `x-kde-passwordManagerHint`; it is inactive on pure Wayland without `DISPLAY`.
 - The phone must be unlocked and the Xiaomi account must match for the first

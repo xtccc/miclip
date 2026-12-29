@@ -7,8 +7,10 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/xtccc/miclip/internal/app"
+	"github.com/xtccc/miclip/internal/clip"
 	"github.com/xtccc/miclip/internal/lyra"
 )
 
@@ -47,6 +50,7 @@ type desktop struct {
 	quitting     bool
 	notification *mygo.Notification
 	pendingSend  []string
+	debug        bool
 }
 
 // sendFilesFromArgs extracts file paths from `--send-files <path>...` or
@@ -68,13 +72,44 @@ func sendFilesFromArgs(args []string) []string {
 	return paths
 }
 
+func debugRequested(args []string) bool {
+	if v := strings.TrimSpace(os.Getenv("MICLIP_DEBUG")); v != "" && v != "0" && !strings.EqualFold(v, "false") {
+		return true
+	}
+	for _, arg := range args {
+		if arg == "--debug" {
+			return true
+		}
+	}
+	return false
+}
+
+// setupLogging sends logs to <user data>/miclip.log so diagnostics are
+// available for the GUI build on Windows too.
+func setupLogging(dir string, debug bool) {
+	path := filepath.Join(dir, "miclip.log")
+	if info, err := os.Stat(path); err == nil && info.Size() > 2<<20 {
+		_ = os.Rename(path, path+".old")
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		log.SetOutput(os.Stderr)
+		return
+	}
+	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
+	log.SetOutput(io.MultiWriter(f, os.Stderr))
+	clip.SetDebug(debug)
+	log.Printf("MiClip: logging to %s (debug=%v)", path, debug)
+}
+
 func main() {
 	// The name also picks PathUserData (~/.config/MiClip).
 	mygo.App.SetName("MiClip")
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
 	}
-	d := &desktop{pendingSend: sendFilesFromArgs(os.Args[1:])}
+	debug := debugRequested(os.Args[1:])
+	d := &desktop{pendingSend: sendFilesFromArgs(os.Args[1:]), debug: debug}
 	mygo.App.OnSecondInstance(func(args []string, workingDir string) {
 		if paths := sendFilesFromArgs(args); len(paths) > 0 {
 			go d.sendFiles(paths)
@@ -104,6 +139,7 @@ func (d *desktop) ready() {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		log.Printf("MiClip: chmod %s: %v", dir, err)
 	}
+	setupLogging(dir, d.debug)
 
 	d.ctrl = app.NewController(app.Options{Dir: dir})
 	d.app = app.NewApp(d.ctrl)

@@ -4,7 +4,19 @@ package clip
 import (
 	"bytes"
 	"context"
+	"log"
 )
+
+var debugLogging bool
+
+// SetDebug enables verbose clipboard diagnostics via log.Printf.
+func SetDebug(enabled bool) { debugLogging = enabled }
+
+func debugf(format string, args ...any) {
+	if debugLogging {
+		log.Printf(format, args...)
+	}
+}
 
 const maxImageBytes = 32 << 20
 

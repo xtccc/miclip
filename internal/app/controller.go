@@ -187,7 +187,10 @@ func (c *Controller) Start(ctx context.Context) error {
 	// login prompt appear at once. Failures land in Status.
 	go func() {
 		if err := c.startClipboard(runCtx); err != nil {
+			log.Printf("MiClip: clipboard start: %v", err)
 			c.setError(err)
+		} else {
+			log.Printf("MiClip: clipboard watcher started")
 		}
 	}()
 
@@ -300,9 +303,12 @@ func (c *Controller) startClipboard(ctx context.Context) error {
 
 func (c *Controller) acceptLocal(content clip.Content) {
 	if isEmptyContent(content) {
+		log.Printf("MiClip: ignoring invalid local clipboard content kind=%q len=%d", content.Kind, len(content.PNG))
 		return
 	}
+	log.Printf("MiClip: local clipboard %s (text=%d bytes, png=%d bytes)", content.Kind, len(content.Text), len(content.PNG))
 	if !c.addContent(content, "local") {
+		log.Printf("MiClip: duplicate local clipboard %s ignored", content.Kind)
 		return
 	}
 	c.emit(Event{Kind: EventRefresh})
