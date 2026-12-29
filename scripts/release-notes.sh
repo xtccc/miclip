@@ -36,6 +36,7 @@ while IFS= read -r subject; do
 		kind="${BASH_REMATCH[1],,}"
 		text="${BASH_REMATCH[3]}"
 	fi
+	[ "$kind" = "build" ] && kind="ci"
 	if [ -z "${titles[$kind]+x}" ]; then
 		kind="other"
 		text="$subject"
