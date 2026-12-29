@@ -90,6 +90,7 @@ func main() {
 }
 
 func (d *desktop) ready() {
+	registerContextMenu()
 	ctx, cancel := context.WithCancel(context.Background())
 	d.cancel = cancel
 
@@ -367,7 +368,14 @@ func (d *desktop) submitShareFiles(target string, paths []string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 		defer cancel()
-		if err := d.ctrl.SendFiles(ctx, target, paths); err != nil {
+		sendPaths, cleanup, err := prepareSharePaths(paths)
+		if err != nil {
+			log.Printf("MiClip: prepare share: %v", err)
+			d.notify("发送文件到手机失败", err.Error())
+			return
+		}
+		defer cleanup()
+		if err := d.ctrl.SendFiles(ctx, target, sendPaths); err != nil {
 			log.Printf("MiClip: share send: %v", err)
 			d.notify("发送文件到手机失败", err.Error())
 			return

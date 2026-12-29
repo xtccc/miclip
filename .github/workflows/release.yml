@@ -51,4 +51,3 @@ jobs:
             build/*/*.deb
             build/*/*.rpm
             build/*/*-setup-*.exe
-            build/*/*.exe
