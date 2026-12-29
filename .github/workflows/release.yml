@@ -12,6 +12,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -42,10 +44,13 @@ jobs:
       - name: List artifacts
         run: find build -maxdepth 3 -type f | sort
 
+      - name: Generate release notes
+        run: ./scripts/release-notes.sh "$GITHUB_REF_NAME" > release-notes.md
+
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          body_path: release-notes.md
           files: |
             build/*/*.tar.gz
             build/*/*.deb
