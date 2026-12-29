@@ -25,8 +25,9 @@ Windows 10 (bridged VM, connected to two Xiaomi devices):
 - Local clipboard history: search, click to copy, delete one, clear all.
 - Local image clipboard: PNG images are captured, stored with preview and
   dimensions, and can be written back to the system clipboard.
-- Copy files or images on the PC and paste them in compatible phone apps
-  (lazy offer plus SDK file channel, verified on a real device).
+- Quick file copy/paste: copy any file on the PC and paste it in compatible
+  phone apps; files are transferred on demand through a lazy offer and the SDK
+  file channel without pre-sending (only WeChat verified on real devices).
 - Native Mi Share (`miLyraShare` / `miLyraShareTransfer`) file sharing both
   ways: pick this PC in the phone's share sheet to save into `~/Downloads`;
   use the tray menu "发送文件到手机…" to send files after confirming the
@@ -44,7 +45,7 @@ Windows 10 (bridged VM, connected to two Xiaomi devices):
 - KDE Plasma: reads/writes through Klipper, so native Wayland copies work in
   the background. Wayland file lists (`text/uri-list`) are read through
   `ext-data-control`; X11 falls back to `xclip`.
-- Windows: text and image clipboard and history (no file lists yet).
+- Windows: text, image and file-list clipboard and history; file lists use `CF_HDROP`, so files and image files copied in Explorer are recorded as file entries; right-click files/folders in Explorer for “Send to phone (MiClip)” (folders are zipped automatically).
 
 ## Download
 
@@ -113,7 +114,17 @@ The protocol notes live in [docs/protocol.md](docs/protocol.md).
 - Inline text is limited to 3072 bytes per item; longer rich content is fetched
   through the SDK channel on demand.
 - Image clipboard is limited to 32 MiB; Linux accepts PNG advertised on the
-  system clipboard, Windows converts CF_DIBV5/CF_DIB and PNG.
+  system clipboard, Windows supports CF_DIBV5, CF_DIB, CF_BITMAP and PNG.
+- Quick file copy/paste stores only file paths, so records expire if the source
+  file is moved or deleted; folders copied to the clipboard are not zipped
+  automatically (use the right-click menu to send a folder as zip). Clicking a
+  file history entry writes it back as `CF_HDROP` on Windows (`text/uri-list`
+  on Linux).
+- Whether the phone can paste a file depends on the receiving app supporting
+  system clipboard file/cross-device file URIs: only WeChat has been verified
+  on real devices; WeCom, Feishu and similar apps do not support it. Plain text
+  inputs will not turn files into text. Copying a file records a file entry,
+  not a bitmap (use a screenshot tool or an app's “Copy image” for bitmaps).
 - Sensitive clipboard filtering relies on the X11 `TARGETS` atom
   `x-kde-passwordManagerHint`; it is inactive on pure Wayland without `DISPLAY`.
 - The phone must be unlocked and the Xiaomi account must match for the first
