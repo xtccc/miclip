@@ -290,12 +290,16 @@ func TestMainViewAutoScrollsToNewEntry(t *testing.T) {
 	for i := range entries {
 		entries[i] = testEntry(int64(30-i), fmt.Sprintf("历史记录 %02d", i), now.Add(-time.Duration(i)*time.Minute))
 	}
-	a, fake, tt := newViewApp(t, entries...)
+	_, fake, tt := newViewApp(t, entries...)
 	tt.Scroll(ui.Point{X: 400, Y: 300}, 0, 900)
 	tt.Advance(50 * time.Millisecond)
 	onscreen := func(text string) bool {
+		list, ok := tt.Find("剪贴板历史")
+		if !ok {
+			return false
+		}
 		r, ok := tt.Find(text)
-		return ok && r.Y >= 0 && r.Y+r.H <= 560
+		return ok && r.Y >= list.Y && r.Y+r.H <= list.Y+list.H
 	}
 	if onscreen("历史记录 00") {
 		t.Fatalf("setup: first row still visible")
@@ -304,7 +308,11 @@ func TestMainViewAutoScrollsToNewEntry(t *testing.T) {
 	fake.mu.Lock()
 	fake.entries = append([]store.Entry{testEntry(100, "新的剪贴板记录", now.Add(time.Minute))}, fake.entries...)
 	fake.mu.Unlock()
-	a.handleEvent(Event{Kind: EventRefresh})
+	// Trigger Refresh inside a UI event handler, like Window.Update batches
+	// controller events in the real window.
+	if err := tt.Click("暂停同步"); err != nil {
+		t.Fatal(err)
+	}
 	tt.Advance(time.Second)
 
 	if !onscreen("新的剪贴板记录") {

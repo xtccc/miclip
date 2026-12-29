@@ -158,7 +158,7 @@ func (a *App) Refresh() {
 	a.historyLoaded = true
 	a.entriesBefore = entries
 	if added && strings.TrimSpace(a.query.Peek()) == "" && a.historyList != nil && a.historyList.Valid() {
-		a.historyList.ScrollTo(0, style.Start, ui.Smooth)
+		a.scrollToNewestAfterLayout()
 	}
 	a.paused.Set(a.ctrl.Paused())
 	a.loggedIn.Set(a.ctrl.LoggedIn())
@@ -177,6 +177,32 @@ func (a *App) Refresh() {
 	a.deviceNames.Set(strings.Join(names, "、"))
 	a.devices.Set(append([]lyra.Device(nil), st.Devices...))
 	a.lastError.Set(st.LastError)
+}
+
+// scrollToNewestAfterLayout waits one frame so the list has applied the new
+// rows and settled its anchor before gliding to the newest entry. Scrolling
+// before that layout makes the list's item sync shift the glide back to the
+// previously anchored row, leaving the new entry just above the viewport.
+func (a *App) scrollToNewestAfterLayout() {
+	ctx := a.mainCtx
+	if ctx == nil {
+		a.scrollToNewest()
+		return
+	}
+	ctx.Post(func() {
+		ui.OnFrame(func(ui.Frame) bool {
+			// This runs before the frame lays out the new rows; post the
+			// glide so it runs once the frame is done.
+			ctx.Post(a.scrollToNewest)
+			return false
+		})
+	})
+}
+
+func (a *App) scrollToNewest() {
+	if a.historyList != nil && a.historyList.Valid() {
+		a.historyList.ScrollTo(0, style.Start, ui.Smooth)
+	}
 }
 
 // MarkStarted stops the "starting" state after Start returned.
