@@ -38,8 +38,8 @@ jobs:
       - name: Build Linux (deb, rpm, tar.gz)
         run: ./build.sh linux
 
-      - name: Build Windows (exe + NSIS setup)
-        run: go tool mygo build -platform windows/amd64
+      - name: Build Windows (x64 + ARM64 installers)
+        run: go tool mygo build -platform windows/amd64,windows/arm64
 
       - name: List artifacts
         run: find build -maxdepth 3 -type f | sort

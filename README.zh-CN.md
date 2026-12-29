@@ -42,7 +42,8 @@ Windows 10（桥接虚拟机，已连接两台小米设备）：
 | Fedora / openSUSE | `miclip-*.x86_64.rpm` |
 | Arch Linux | `yay -S miclip-bin` 或 `paru -S miclip-bin` — [AUR `miclip-bin`](https://aur.archlinux.org/packages/miclip-bin) |
 | 通用 Linux | `miclip-*-linux-amd64.tar.gz`（内含 `install.sh`） |
-| Windows | `miclip-setup-*-amd64.exe` |
+| Windows x64 | `miclip-setup-*-amd64.exe` |
+| Windows ARM64 | `miclip-setup-*-arm64.exe` |
 
 Arch Linux 通过 AUR 包 `miclip-bin` 原生支持（非 Arch 官方仓库）；该包会安装
 MiClip 应用及 KDE Dolphin 分享插件，并自动处理 Qt/KF6 Purpose 依赖。

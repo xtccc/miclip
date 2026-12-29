@@ -57,7 +57,8 @@ Grab the latest release from the [releases page](https://github.com/xtccc/miclip
 | Fedora / openSUSE | `miclip-*.x86_64.rpm` |
 | Arch Linux | `yay -S miclip-bin` or `paru -S miclip-bin` — [AUR `miclip-bin`](https://aur.archlinux.org/packages/miclip-bin) |
 | Any Linux | `miclip-*-linux-amd64.tar.gz` (contains `install.sh`) |
-| Windows | `miclip-setup-*-amd64.exe` |
+| Windows x64 | `miclip-setup-*-amd64.exe` |
+| Windows ARM64 | `miclip-setup-*-arm64.exe` |
 
 Arch Linux is supported natively through the AUR package `miclip-bin` (not the
 official Arch repositories); it installs MiClip and the KDE Dolphin Share

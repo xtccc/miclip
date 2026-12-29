@@ -10,8 +10,8 @@ package_linux() {
 case "${1:-build}" in
 build)      go tool mygo build ;;
 linux)      go tool mygo build -platform linux/amd64,linux/arm64 && package_linux ;;
-windows)    go tool mygo build -platform windows/amd64 ;;
-all)        go tool mygo build -platform linux/amd64,linux/arm64,windows/amd64 && package_linux ;;
+windows)    go tool mygo build -platform windows/amd64,windows/arm64 ;;
+all)        go tool mygo build -platform linux/amd64,linux/arm64,windows/amd64,windows/arm64 && package_linux ;;
 plugin)     ./scripts/build-dolphin-plugin.sh ;;
 test)       go test ./... ;;
 vet)        go vet ./... ;;
