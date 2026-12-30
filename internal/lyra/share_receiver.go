@@ -458,15 +458,35 @@ func newShareReceiverEngine(localIP, peerIP net.IP, receiveDir string, transferK
 		network = "tcp6"
 		udpNetwork = "udp6"
 	}
-	listener, err := net.ListenTCP(network, &net.TCPAddr{IP: localIP, Port: 0})
-	if err != nil {
-		return nil, fmt.Errorf("lyra: bind share data listener: %w", err)
-	}
-	port := listener.Addr().(*net.TCPAddr).Port
-	udpConn, err := net.ListenUDP(udpNetwork, &net.UDPAddr{IP: localIP, Port: port})
-	if err != nil {
+	// The TCP and UDP sockets must share a port. Asking the OS for a TCP
+	// ephemeral port can land inside a UDP port exclusion range (for example
+	// the dynamic ranges Hyper-V/WinNAT reserve on Windows), in which case the
+	// UDP bind fails with access denied. Retry with another TCP ephemeral port.
+	var (
+		listener *net.TCPListener
+		udpConn  *net.UDPConn
+		port     int
+	)
+	for attempt := 0; attempt < 32; attempt++ {
+		var err error
+		listener, err = net.ListenTCP(network, &net.TCPAddr{IP: localIP, Port: 0})
+		if err != nil {
+			return nil, fmt.Errorf("lyra: bind share data listener: %w", err)
+		}
+		port = listener.Addr().(*net.TCPAddr).Port
+		udpConn, err = net.ListenUDP(udpNetwork, &net.UDPAddr{IP: localIP, Port: port})
+		if err == nil {
+			break
+		}
 		_ = listener.Close()
-		return nil, fmt.Errorf("lyra: bind share event socket: %w", err)
+		listener = nil
+		udpConn = nil
+		if attempt == 31 {
+			return nil, fmt.Errorf("lyra: bind share event socket: %w", err)
+		}
+	}
+	if listener == nil || udpConn == nil {
+		return nil, errors.New("lyra: bind share event socket: no port available")
 	}
 	targetID := ""
 	client := (*Client)(nil)
