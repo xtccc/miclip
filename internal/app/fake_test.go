@@ -12,11 +12,14 @@ import (
 // fakeService is the controller the view tests drive. It keeps everything in
 // memory and records the calls the UI makes.
 type fakeService struct {
-	mu      sync.Mutex
-	entries []store.Entry
-	paused  bool
-	logged  bool
-	status  lyra.Status
+	mu          sync.Mutex
+	entries     []store.Entry
+	paused      bool
+	crossSubnet bool
+	crossCIDRs  []string
+	crossErr    error
+	logged      bool
+	status      lyra.Status
 
 	copied  []int64
 	deleted []int64
@@ -93,6 +96,37 @@ func (f *fakeService) Paused() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.paused
+}
+
+func (f *fakeService) CrossSubnetDiscovery() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.crossSubnet
+}
+
+func (f *fakeService) crossSubnetCIDRsList() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.crossCIDRs...)
+}
+
+func (f *fakeService) CrossSubnetCIDRs() string {
+	return joinCIDRs(f.crossSubnetCIDRsList())
+}
+
+func (f *fakeService) ApplyCrossSubnetConfig(enabled bool, input string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.crossErr != nil {
+		return f.crossErr
+	}
+	cidrs, err := lyra.ParseCrossSubnetCIDRs(input)
+	if err != nil {
+		return err
+	}
+	f.crossSubnet = enabled
+	f.crossCIDRs = cidrs
+	return nil
 }
 
 func (f *fakeService) LoggedIn() bool {

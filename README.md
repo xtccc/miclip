@@ -37,6 +37,9 @@ Windows 10 (bridged VM, connected to two Xiaomi devices):
   `x-kde-passwordManagerHint` is neither stored nor synced.
 - Cached LAN endpoints (`last-endpoints.json`) are reused at startup so a
   sparse mDNS answer does not delay reconnecting.
+- Opt-in cross-subnet discovery (off by default): the "跨网段发现" button opens
+  a panel to enable unicast mDNS probing and configure IPv4 CIDRs when the
+  phone is on another subnet.
 - One-time QR login with your Xiaomi account; credentials stay on this machine.
 - Can import an existing `mi-clip` login, so you do not have to scan again.
 - Tray icon, connection status, pause sync.

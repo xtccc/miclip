@@ -51,6 +51,15 @@ type Client struct {
 	cachePending bool
 	mdnsIDs      map[string]bool
 
+	// Cross-subnet discovery (opt-in) probes configured CIDRs with unicast
+	// mDNS queries. crossSubnetWake interrupts the idle wait when settings
+	// change.
+	crossSubnetEnabled    bool
+	crossSubnetCIDRs      []string
+	crossSubnetGen        uint64
+	crossSubnetWake       chan struct{}
+	crossSubnetScanCancel context.CancelFunc
+
 	// offerMu guards the current local clipboard offer and its sequence.
 	offerMu  sync.Mutex
 	offer    *clipboardOffer
@@ -113,10 +122,13 @@ type session struct {
 }
 
 func New(opts Options) *Client {
-	return &Client{
+	c := &Client{
 		opts:    opts,
 		devices: make(map[string]*deviceState),
 	}
+	c.crossSubnetEnabled = opts.CrossSubnetDiscovery
+	c.crossSubnetCIDRs = append([]string(nil), opts.CrossSubnetCIDRs...)
+	return c
 }
 
 var debugLogging bool
@@ -170,6 +182,7 @@ func (c *Client) Run(ctx context.Context) error {
 	c.cached = loadEndpointCache(c.opts.EndpointCachePath)
 	c.cachePending = len(c.cached) > 0
 	c.mdnsIDs = make(map[string]bool)
+	c.crossSubnetWake = make(chan struct{}, 1)
 	c.mu.Unlock()
 
 	c.wg.Add(1)
@@ -187,6 +200,11 @@ func (c *Client) Run(ctx context.Context) error {
 		defer c.wg.Done()
 		c.cachedEndpointFallback(runCtx, cachedEndpointGrace)
 	}()
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		c.crossSubnetLoop(runCtx)
+	}()
 
 	<-runCtx.Done()
 	c.wg.Wait()
@@ -197,6 +215,7 @@ func (c *Client) Run(ctx context.Context) error {
 	c.cached = nil
 	c.cachePending = false
 	c.mdnsIDs = nil
+	c.crossSubnetWake = nil
 	c.mu.Unlock()
 	cancel()
 	return runCtx.Err()

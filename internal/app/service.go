@@ -39,6 +39,9 @@ type Service interface {
 	Clear() error
 	TogglePause() bool
 	Paused() bool
+	CrossSubnetDiscovery() bool
+	CrossSubnetCIDRs() string
+	ApplyCrossSubnetConfig(enabled bool, cidrs string) error
 	LoggedIn() bool
 	Status() lyra.Status
 	Login(ctx context.Context, onQR func(loginURL string, png []byte)) (*lyra.Credentials, error)

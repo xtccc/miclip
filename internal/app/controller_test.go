@@ -51,16 +51,18 @@ func (c *testClip) writes() []clip.Content {
 }
 
 type testSync struct {
-	opts     lyra.Options
-	started  chan struct{}
-	once     sync.Once
-	mu       sync.Mutex
-	sent     []string
-	files    [][]string
-	images   [][]byte
-	offerErr error
-	shares   []testShareCall
-	shareErr error
+	opts         lyra.Options
+	started      chan struct{}
+	once         sync.Once
+	mu           sync.Mutex
+	sent         []string
+	files        [][]string
+	images       [][]byte
+	offerErr     error
+	shares       []testShareCall
+	shareErr     error
+	crossEnabled bool
+	crossCIDRs   []string
 }
 
 func newTestSync(opts lyra.Options) *testSync {
@@ -86,6 +88,20 @@ func (s *testSync) SendText(ctx context.Context, text string) error {
 }
 
 func (s *testSync) Devices() []lyra.Device { return nil }
+
+func (s *testSync) SetCrossSubnetDiscovery(enabled bool, cidrs []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.crossEnabled = enabled
+	s.crossCIDRs = append([]string(nil), cidrs...)
+	return nil
+}
+
+func (s *testSync) crossSettings() (bool, []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.crossEnabled, append([]string(nil), s.crossCIDRs...)
+}
 
 func (s *testSync) OfferClipboardFiles(ctx context.Context, paths []string) error {
 	s.mu.Lock()
@@ -608,5 +624,98 @@ func TestControllerPausedSkipsOffers(t *testing.T) {
 	time.Sleep(80 * time.Millisecond)
 	if len(s.offeredFiles()) != 0 {
 		t.Fatalf("paused controller offered files: %v", s.offeredFiles())
+	}
+}
+
+func TestControllerCrossSubnetSettingsPersist(t *testing.T) {
+	dir := t.TempDir()
+	c, cancel := startController(t, Options{Dir: dir, Clip: newTestClip()})
+	if c.CrossSubnetDiscovery() {
+		t.Fatal("cross-subnet discovery is on by default")
+	}
+	if got := c.CrossSubnetCIDRs(); got != "" {
+		t.Fatalf("default CIDRs = %q", got)
+	}
+	if err := c.ApplyCrossSubnetConfig(true, "192.168.1.5/23, 10.0.1.0/24"); err != nil {
+		t.Fatalf("ApplyCrossSubnetConfig: %v", err)
+	}
+	if !c.CrossSubnetDiscovery() {
+		t.Fatal("apply did not enable cross-subnet discovery")
+	}
+	if got := c.CrossSubnetCIDRs(); got != "192.168.0.0/23, 10.0.1.0/24" {
+		t.Fatalf("CIDRs = %q", got)
+	}
+	if err := c.ApplyCrossSubnetConfig(false, "fe80::/64"); err == nil {
+		t.Fatal("accepted IPv6 CIDR")
+	}
+	if !c.CrossSubnetDiscovery() || c.CrossSubnetCIDRs() != "192.168.0.0/23, 10.0.1.0/24" {
+		t.Fatalf("invalid apply changed state: enabled=%v cidrs=%q", c.CrossSubnetDiscovery(), c.CrossSubnetCIDRs())
+	}
+	cancel()
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	c2, _ := startController(t, Options{Dir: dir, Clip: newTestClip()})
+	if !c2.CrossSubnetDiscovery() {
+		t.Fatal("cross-subnet setting did not persist")
+	}
+	if got := c2.CrossSubnetCIDRs(); got != "192.168.0.0/23, 10.0.1.0/24" {
+		t.Fatalf("reloaded CIDRs = %q", got)
+	}
+}
+
+func TestControllerCrossSubnetAppliesToLiveSync(t *testing.T) {
+	var syncMu sync.Mutex
+	var made *testSync
+	cl := newTestClip()
+	c, _ := startController(t, Options{
+		Dir:  t.TempDir(),
+		Clip: cl,
+		Login: func(ctx context.Context, dir string, onQR func(string, []byte)) (*lyra.Credentials, error) {
+			return testCredentials(), nil
+		},
+		NewSync: func(opts lyra.Options) Sync {
+			s := newTestSync(opts)
+			syncMu.Lock()
+			made = s
+			syncMu.Unlock()
+			return s
+		},
+	})
+	if err := c.ApplyCrossSubnetConfig(true, "192.168.1.0/23"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Login(context.Background(), func(string, []byte) {}); err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	waitFor(t, "sync client", func() bool {
+		syncMu.Lock()
+		defer syncMu.Unlock()
+		return made != nil
+	})
+	syncMu.Lock()
+	s := made
+	syncMu.Unlock()
+	if !s.opts.CrossSubnetDiscovery || len(s.opts.CrossSubnetCIDRs) != 1 || s.opts.CrossSubnetCIDRs[0] != "192.168.0.0/23" {
+		t.Fatalf("sync options = %+v / %v", s.opts.CrossSubnetDiscovery, s.opts.CrossSubnetCIDRs)
+	}
+	waitFor(t, "live cross-subnet state", func() bool {
+		enabled, cidrs := s.crossSettings()
+		return enabled && len(cidrs) == 1 && cidrs[0] == "192.168.0.0/23"
+	})
+	if err := c.ApplyCrossSubnetConfig(false, "192.168.0.0/23"); err != nil {
+		t.Fatal(err)
+	}
+	enabled, _ := s.crossSettings()
+	if enabled {
+		t.Fatal("live sync still has cross-subnet discovery enabled")
+	}
+	if err := c.ApplyCrossSubnetConfig(true, "10.0.0.0/23"); err != nil {
+		t.Fatal(err)
+	}
+	enabled, cidrs := s.crossSettings()
+	if !enabled || len(cidrs) != 1 || cidrs[0] != "10.0.0.0/23" {
+		t.Fatalf("live sync state = %v %v", enabled, cidrs)
 	}
 }

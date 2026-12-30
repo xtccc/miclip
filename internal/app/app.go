@@ -17,17 +17,22 @@ import (
 type App struct {
 	ctrl Service
 
-	query       *ui.Signal[string]
-	entries     *ui.Signal[[]store.Entry]
-	paused      *ui.Signal[bool]
-	online      *ui.Signal[int]
-	loggedIn    *ui.Signal[bool]
-	starting    *ui.Signal[bool]
-	lastError   *ui.Signal[string]
-	deviceNames *ui.Signal[string]
-	devices     *ui.Signal[[]lyra.Device]
-	devicesOpen *ui.Signal[bool]
-	now         *ui.Signal[time.Time]
+	query         *ui.Signal[string]
+	entries       *ui.Signal[[]store.Entry]
+	paused        *ui.Signal[bool]
+	crossSubnet   *ui.Signal[bool]
+	crossNetOpen  *ui.Signal[bool]
+	crossNetDraft *ui.Signal[string]
+	crossNetSaved *ui.Signal[string]
+	crossNetNote  *ui.Signal[string]
+	online        *ui.Signal[int]
+	loggedIn      *ui.Signal[bool]
+	starting      *ui.Signal[bool]
+	lastError     *ui.Signal[string]
+	deviceNames   *ui.Signal[string]
+	devices       *ui.Signal[[]lyra.Device]
+	devicesOpen   *ui.Signal[bool]
+	now           *ui.Signal[time.Time]
 
 	confirmClear *ui.Signal[bool]
 
@@ -77,24 +82,29 @@ type App struct {
 // NewApp returns the UI state for a controller.
 func NewApp(ctrl Service) *App {
 	return &App{
-		ctrl:         ctrl,
-		query:        ui.NewSignal(""),
-		entries:      ui.NewSignalFunc[[]store.Entry](nil, nil),
-		paused:       ui.NewSignal(false),
-		online:       ui.NewSignal(0),
-		loggedIn:     ui.NewSignal(false),
-		starting:     ui.NewSignal(true),
-		lastError:    ui.NewSignal(""),
-		deviceNames:  ui.NewSignal(""),
-		devices:      ui.NewSignalFunc[[]lyra.Device](nil, nil),
-		devicesOpen:  ui.NewSignal(false),
-		now:          ui.NewSignal(time.Now()),
-		confirmClear: ui.NewSignal(false),
-		loginStatus:  ui.NewSignal("正在获取登录二维码…"),
-		loginURL:     ui.NewSignal(""),
-		loginHasQR:   ui.NewSignal(false),
-		loginError:   ui.NewSignal(""),
-		loginBusy:    ui.NewSignal(true),
+		ctrl:          ctrl,
+		query:         ui.NewSignal(""),
+		entries:       ui.NewSignalFunc[[]store.Entry](nil, nil),
+		paused:        ui.NewSignal(false),
+		crossSubnet:   ui.NewSignal(false),
+		crossNetOpen:  ui.NewSignal(false),
+		crossNetDraft: ui.NewSignal(""),
+		crossNetSaved: ui.NewSignal(""),
+		crossNetNote:  ui.NewSignal(""),
+		online:        ui.NewSignal(0),
+		loggedIn:      ui.NewSignal(false),
+		starting:      ui.NewSignal(true),
+		lastError:     ui.NewSignal(""),
+		deviceNames:   ui.NewSignal(""),
+		devices:       ui.NewSignalFunc[[]lyra.Device](nil, nil),
+		devicesOpen:   ui.NewSignal(false),
+		now:           ui.NewSignal(time.Now()),
+		confirmClear:  ui.NewSignal(false),
+		loginStatus:   ui.NewSignal("正在获取登录二维码…"),
+		loginURL:      ui.NewSignal(""),
+		loginHasQR:    ui.NewSignal(false),
+		loginError:    ui.NewSignal(""),
+		loginBusy:     ui.NewSignal(true),
 	}
 }
 
@@ -161,6 +171,12 @@ func (a *App) Refresh() {
 		a.scrollToNewestAfterLayout()
 	}
 	a.paused.Set(a.ctrl.Paused())
+	a.crossSubnet.Set(a.ctrl.CrossSubnetDiscovery())
+	savedCIDRs := a.ctrl.CrossSubnetCIDRs()
+	a.crossNetSaved.Set(savedCIDRs)
+	if !a.crossNetOpen.Peek() {
+		a.crossNetDraft.Set(savedCIDRs)
+	}
 	a.loggedIn.Set(a.ctrl.LoggedIn())
 	st := a.ctrl.Status()
 	online := 0
@@ -243,6 +259,102 @@ func (a *App) TogglePause() {
 // Errors exposes the current error text, for tests.
 func (a *App) Errors() string {
 	return a.lastError.Peek()
+}
+
+func (a *App) crossSubnetLabel() string {
+	if a.crossSubnet.Get() {
+		return "跨网段发现：开"
+	}
+	return "跨网段发现：关"
+}
+
+func (a *App) crossSubnetDirty() bool {
+	return strings.TrimSpace(a.crossNetDraft.Get()) != strings.TrimSpace(a.crossNetSaved.Get())
+}
+
+func (a *App) crossSubnetActionLabel() string {
+	if !a.crossSubnet.Get() {
+		return "开启跨网段发现"
+	}
+	if a.crossSubnetDirty() {
+		return "保存并应用"
+	}
+	return "关闭跨网段发现"
+}
+
+func (a *App) toggleCrossNetPanel() {
+	if a.crossNetOpen.Peek() {
+		if a.crossSubnetDirty() && a.ctrl != nil {
+			a.crossNetDraft.Set(a.crossNetSaved.Peek())
+			a.crossNetNote.Set("")
+			a.toast("已还原未保存的网段")
+		} else {
+			a.crossNetNote.Set("")
+		}
+		a.crossNetOpen.Set(false)
+		return
+	}
+	if a.ctrl != nil {
+		a.crossNetDraft.Set(a.ctrl.CrossSubnetCIDRs())
+		a.crossNetSaved.Set(a.ctrl.CrossSubnetCIDRs())
+	}
+	a.crossNetNote.Set("")
+	a.crossNetOpen.Set(true)
+}
+
+// ActCrossSubnet merges enabling/disabling and saving the CIDR list into one
+// action: enabling always validates and saves the current input; an already
+// enabled feature with edited CIDRs saves and applies them; otherwise it turns
+// the feature off.
+func (a *App) ActCrossSubnet() {
+	if a.ctrl == nil {
+		return
+	}
+	wasEnabled := a.crossSubnet.Peek()
+	dirty := a.crossSubnetDirty()
+	enabled := !wasEnabled || dirty
+	if err := a.ctrl.ApplyCrossSubnetConfig(enabled, a.crossNetDraft.Peek()); err != nil {
+		a.crossNetNote.Set(err.Error())
+		a.toast("网段配置无效")
+		return
+	}
+	a.crossNetDraft.Set(a.ctrl.CrossSubnetCIDRs())
+	a.crossSubnet.Set(a.ctrl.CrossSubnetDiscovery())
+	a.Refresh()
+	switch {
+	case !enabled:
+		a.crossNetNote.Set("已关闭")
+		a.toast("已关闭跨网段发现")
+	case wasEnabled && dirty:
+		a.crossNetNote.Set("已应用")
+		a.toast("已应用探测网段")
+	default:
+		a.crossNetNote.Set("已开启")
+		a.toast("已开启跨网段发现")
+	}
+}
+
+// SubmitCrossSubnetCIDRs saves/applies the input with Enter while preserving
+// the current on/off state.
+func (a *App) SubmitCrossSubnetCIDRs() {
+	if a.ctrl == nil {
+		return
+	}
+	enabled := a.crossSubnet.Peek()
+	if err := a.ctrl.ApplyCrossSubnetConfig(enabled, a.crossNetDraft.Peek()); err != nil {
+		a.crossNetNote.Set(err.Error())
+		return
+	}
+	a.crossNetDraft.Set(a.ctrl.CrossSubnetCIDRs())
+	a.crossSubnet.Set(a.ctrl.CrossSubnetDiscovery())
+	a.Refresh()
+	if enabled {
+		a.crossNetNote.Set("已应用")
+		a.toast("已应用探测网段")
+	} else {
+		a.crossNetNote.Set("网段已保存")
+		a.toast("已保存探测网段")
+	}
 }
 
 // toast shows a message in the main window, on the UI thread.

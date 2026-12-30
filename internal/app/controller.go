@@ -60,23 +60,25 @@ type Controller struct {
 
 	addMu sync.Mutex // serializes recording and persistence
 
-	mu         sync.Mutex
-	entries    []store.Entry
-	nextLocal  int64
-	store      store.Store
-	clip       clip.Backend
-	creds      *lyra.Credentials
-	status     lyra.Status
-	paused     bool
-	started    bool
-	closed     bool
-	ctx        context.Context
-	cancel     context.CancelFunc
-	syncClient Sync
-	syncCancel context.CancelFunc
-	syncGen    int
-	phoneCh    chan phoneEvent
-	listeners  []func(Event)
+	mu               sync.Mutex
+	entries          []store.Entry
+	nextLocal        int64
+	store            store.Store
+	clip             clip.Backend
+	creds            *lyra.Credentials
+	status           lyra.Status
+	paused           bool
+	crossSubnet      bool
+	crossSubnetCIDRs []string
+	started          bool
+	closed           bool
+	ctx              context.Context
+	cancel           context.CancelFunc
+	syncClient       Sync
+	syncCancel       context.CancelFunc
+	syncGen          int
+	phoneCh          chan phoneEvent
+	listeners        []func(Event)
 }
 
 type phoneEvent struct {
@@ -152,6 +154,12 @@ func (c *Controller) Start(ctx context.Context) error {
 	c.started = true
 	c.ctx, c.cancel = context.WithCancel(ctx)
 	runCtx := c.ctx
+	c.mu.Unlock()
+
+	loadedSettings := loadSettings(c.opts.Dir, c.opts.Logf)
+	c.mu.Lock()
+	c.crossSubnet = loadedSettings.CrossSubnetDiscovery
+	c.crossSubnetCIDRs = append([]string(nil), loadedSettings.CrossSubnetCIDRs...)
 	c.mu.Unlock()
 
 	var errs []error
@@ -653,6 +661,73 @@ func (c *Controller) Paused() bool {
 	return c.paused
 }
 
+// CrossSubnetDiscovery reports whether opt-in cross-subnet mDNS probing is on.
+func (c *Controller) CrossSubnetDiscovery() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.crossSubnet
+}
+
+// CrossSubnetCIDRs returns the configured CIDR list formatted for the input.
+func (c *Controller) CrossSubnetCIDRs() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return joinCIDRs(c.crossSubnetCIDRs)
+}
+
+// ApplyCrossSubnetConfig validates the CIDR input and atomically saves both
+// the enabled flag and the CIDR list, then updates the live client without
+// restarting. On any validation/save/apply error the previous state stays.
+func (c *Controller) ApplyCrossSubnetConfig(enabled bool, input string) error {
+	normalized, err := lyra.ParseCrossSubnetCIDRs(input)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	prevEnabled := c.crossSubnet
+	prevCIDRs := append([]string(nil), c.crossSubnetCIDRs...)
+	client := c.syncClient
+	c.mu.Unlock()
+
+	next := settings{CrossSubnetDiscovery: enabled, CrossSubnetCIDRs: normalized}
+	if err := saveSettings(c.opts.Dir, next, c.opts.Logf); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.crossSubnet = enabled
+	c.crossSubnetCIDRs = append([]string(nil), normalized...)
+	c.mu.Unlock()
+	if err := c.applyCrossSubnet(client, enabled, normalized); err != nil {
+		c.mu.Lock()
+		c.crossSubnet = prevEnabled
+		c.crossSubnetCIDRs = prevCIDRs
+		c.mu.Unlock()
+		if saveErr := saveSettings(c.opts.Dir, settings{CrossSubnetDiscovery: prevEnabled, CrossSubnetCIDRs: prevCIDRs}, c.opts.Logf); saveErr != nil {
+			c.logf("MiClip: restore settings: %v", saveErr)
+		}
+		return err
+	}
+	c.emit(Event{Kind: EventRefresh})
+	return nil
+}
+
+func (c *Controller) applyCrossSubnet(client Sync, enabled bool, cidrs []string) error {
+	if client == nil {
+		return nil
+	}
+	setter, ok := client.(interface {
+		SetCrossSubnetDiscovery(bool, []string) error
+	})
+	if !ok {
+		return nil
+	}
+	if err := setter.SetCrossSubnetDiscovery(enabled, cidrs); err != nil {
+		c.logf("lyra: apply cross-subnet discovery: %v", err)
+		return err
+	}
+	return nil
+}
+
 func (c *Controller) LoggedIn() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -748,6 +823,10 @@ func (c *Controller) runSync(ctx context.Context, creds *lyra.Credentials, gen i
 		if c.opts.Dir != "" {
 			cachePath = lyra.EndpointCachePath(c.opts.Dir)
 		}
+		c.mu.Lock()
+		crossEnabled := c.crossSubnet
+		crossCIDRs := append([]string(nil), c.crossSubnetCIDRs...)
+		c.mu.Unlock()
 		client := c.opts.NewSync(lyra.Options{
 			Credentials: creds,
 			OnText: func(text string) {
@@ -756,12 +835,14 @@ func (c *Controller) runSync(ctx context.Context, creds *lyra.Credentials, gen i
 			OnFiles: func(paths []string) {
 				c.enqueuePhone(phoneEvent{gen: gen, kind: phoneFiles, files: append([]string(nil), paths...)})
 			},
-			OnShare:           func(ev lyra.ShareEvent) { c.onShareEvent(gen, ev) },
-			OnStatus:          func(st lyra.Status) { c.onStatus(gen, st) },
-			Logf:              c.opts.Logf,
-			DebugFrames:       os.Getenv("MICLIP_DEBUG_FRAMES") != "",
-			ReceiveDir:        c.opts.ReceiveDir,
-			EndpointCachePath: cachePath,
+			OnShare:              func(ev lyra.ShareEvent) { c.onShareEvent(gen, ev) },
+			OnStatus:             func(st lyra.Status) { c.onStatus(gen, st) },
+			Logf:                 c.opts.Logf,
+			DebugFrames:          os.Getenv("MICLIP_DEBUG_FRAMES") != "",
+			ReceiveDir:           c.opts.ReceiveDir,
+			EndpointCachePath:    cachePath,
+			CrossSubnetDiscovery: crossEnabled,
+			CrossSubnetCIDRs:     crossCIDRs,
 		})
 		c.mu.Lock()
 		if c.syncGen != gen || ctx.Err() != nil {
@@ -769,7 +850,10 @@ func (c *Controller) runSync(ctx context.Context, creds *lyra.Credentials, gen i
 			return
 		}
 		c.syncClient = client
+		enabledNow := c.crossSubnet
+		cidrsNow := append([]string(nil), c.crossSubnetCIDRs...)
 		c.mu.Unlock()
+		_ = c.applyCrossSubnet(client, enabledNow, cidrsNow)
 
 		err := client.Run(ctx)
 		if ctx.Err() != nil {

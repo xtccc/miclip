@@ -129,10 +129,41 @@ func (a *App) mainTopBar() {
 					a.OnSendFiles()
 				}
 			})
+		var crossNetButton ui.Element
+		crossNetButton = ui.Button(a.crossSubnetLabel).Style(compactButton).Tooltip("配置并开启跨网段 mDNS 发现").
+			OnClick(a.toggleCrossNetPanel)
+		ui.Popover(crossNetButton, a.crossNetOpen, a.crossSubnetPanel)
 		ui.Button(a.pauseLabel).Style(compactButton).Tooltip("暂停或恢复与手机的剪贴板同步").
 			OnClick(a.TogglePause)
 		ui.Button(a.accountLabel).Style(compactButton).Tooltip("扫码登录，或导入 mi-clip 的凭据").
 			OnClick(a.openLogin)
+	})
+}
+
+func (a *App) crossSubnetPanel(panel ui.Element) {
+	panel.Style(
+		s.Width(360), s.Padding(14), s.Gap(10),
+		s.Background(s.Palette.Surface), s.Radius(12),
+		s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+	)
+	ui.Column().Style(s.Gap(10)).Children(func() {
+		ui.Text("跨网段发现").Style(s.FontSize(14), s.FontWeight(s.Bold))
+		ui.Text("手机与电脑不在同一网段时，通过单播 mDNS 定期探测下列网段（不会发起 Lyra 握手）。").
+			Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.MaxLines(3))
+		ui.Text("探测网段（IPv4 CIDR，多个用逗号或空格分隔）").
+			Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+		cidrInput := ui.TextInput(a.crossNetDraft)
+		cidrInput.Placeholder("例如 192.168.0.0/23, 10.0.1.0/24")
+		cidrInput.OnSubmit(a.SubmitCrossSubnetCIDRs)
+		cidrInput.Label("探测网段")
+		cidrInput.Style(s.Width(s.Fill), s.MinWidth(0))
+		ui.Text("留空时沿用缓存 IP 的 /24；单次最多探测 4096 个地址，回车可保存网段。").
+			Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.MaxLines(2))
+		ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+			ui.Text(func() string { return a.crossNetNote.Get() }).
+				Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.MaxLines(2), s.MinWidth(0), s.Grow(1))
+			ui.Button(a.crossSubnetActionLabel).Style(compactButton).OnClick(a.ActCrossSubnet)
+		})
 	})
 }
 

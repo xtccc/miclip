@@ -142,4 +142,10 @@ type Options struct {
 	// endpoints between runs so startup can retry them before mDNS answers.
 	// Empty disables the cache.
 	EndpointCachePath string
+	// CrossSubnetDiscovery enables opt-in unicast mDNS probing of
+	// CrossSubnetCIDRs for phones on other subnets.
+	CrossSubnetDiscovery bool
+	// CrossSubnetCIDRs is the validated CIDR list used by cross-subnet
+	// discovery. Empty falls back to each cached IPv4 endpoint's /24.
+	CrossSubnetCIDRs []string
 }

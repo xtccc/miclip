@@ -183,6 +183,131 @@ func TestMainViewSendFilesButton(t *testing.T) {
 	}
 }
 
+func TestMainViewCrossSubnetControls(t *testing.T) {
+	_, fake, tt := newViewApp(t, testEntry(1, "一", time.Now()))
+
+	if !tt.HasText("跨网段发现：关") {
+		t.Fatalf("cross-subnet button missing or not off by default, texts %q", tt.Texts())
+	}
+	if err := tt.Click("跨网段发现：关"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("探测网段") || !tt.HasText("开启跨网段发现") {
+		t.Fatalf("cross-subnet panel missing, texts %q", tt.Texts())
+	}
+	// Editing the CIDRs and clicking the merged button must save the typed
+	// value while enabling, not enable with the old/empty value.
+	if err := tt.Click("探测网段"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("192.168.1.5/23, 10.0.1.0/24")
+	if err := tt.Click("开启跨网段发现"); err != nil {
+		t.Fatal(err)
+	}
+	if !fake.CrossSubnetDiscovery() {
+		t.Fatal("cross-subnet discovery not enabled")
+	}
+	want := []string{"192.168.0.0/23", "10.0.1.0/24"}
+	if got := fake.crossSubnetCIDRsList(); !slices.Equal(got, want) {
+		t.Fatalf("saved CIDRs = %v, want %v", got, want)
+	}
+	if !tt.HasText("跨网段发现：开") || !tt.HasText("关闭跨网段发现") {
+		t.Fatalf("enabled state missing, texts %q", tt.Texts())
+	}
+	// While enabled, editing the CIDR changes the single button to save/apply.
+	if err := tt.Click("探测网段"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type("10.0.0.0/23")
+	if !tt.HasText("保存并应用") {
+		t.Fatalf("dirty enabled state should show 保存并应用, texts %q", tt.Texts())
+	}
+	if err := tt.Click("保存并应用"); err != nil {
+		t.Fatal(err)
+	}
+	if !fake.CrossSubnetDiscovery() {
+		t.Fatal("save/apply turned discovery off")
+	}
+	if got := fake.crossSubnetCIDRsList(); !slices.Equal(got, []string{"10.0.0.0/23"}) {
+		t.Fatalf("applied CIDRs = %v", got)
+	}
+	if !tt.HasText("关闭跨网段发现") {
+		t.Fatalf("clean enabled state should show 关闭跨网段发现, texts %q", tt.Texts())
+	}
+	if err := tt.Click("关闭跨网段发现"); err != nil {
+		t.Fatal(err)
+	}
+	if fake.CrossSubnetDiscovery() {
+		t.Fatal("cross-subnet discovery still enabled")
+	}
+}
+
+func TestMainViewCrossSubnetInvalidCIDRKeepsState(t *testing.T) {
+	_, fake, tt := newViewApp(t, testEntry(1, "一", time.Now()))
+	if err := tt.Click("跨网段发现：关"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("探测网段"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("not-a-cidr")
+	if err := tt.Click("开启跨网段发现"); err != nil {
+		t.Fatal(err)
+	}
+	if fake.CrossSubnetDiscovery() {
+		t.Fatal("enabled despite invalid CIDR")
+	}
+	if !tt.HasText("无效的 CIDR 网段 \"not-a-cidr\"") {
+		t.Fatalf("validation error missing, texts %q", tt.Texts())
+	}
+}
+
+func TestMainViewCrossSubnetEnterSavesWithoutEnabling(t *testing.T) {
+	_, fake, tt := newViewApp(t, testEntry(1, "一", time.Now()))
+	if err := tt.Click("跨网段发现：关"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("探测网段"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("192.168.1.9/23")
+	tt.Key(0, ui.KeyEnter)
+	if fake.CrossSubnetDiscovery() {
+		t.Fatal("Enter submit enabled cross-subnet discovery")
+	}
+	if got := fake.crossSubnetCIDRsList(); !slices.Equal(got, []string{"192.168.0.0/23"}) {
+		t.Fatalf("saved CIDRs = %v", got)
+	}
+	if !tt.HasText("网段已保存") {
+		t.Fatalf("saved note missing, texts %q", tt.Texts())
+	}
+}
+
+func TestMainViewCrossSubnetCloseRestoresDraft(t *testing.T) {
+	_, fake, tt := newViewApp(t, testEntry(1, "一", time.Now()))
+	if err := tt.Click("跨网段发现：关"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("探测网段"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("10.0.0.0/23")
+	// Close the popover by clicking the toolbar button again.
+	if err := tt.Click("跨网段发现：关"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("已还原未保存的网段") {
+		t.Fatalf("discard notice missing, texts %q", tt.Texts())
+	}
+	if err := tt.Click("跨网段发现：关"); err != nil {
+		t.Fatal(err)
+	}
+	if fake.CrossSubnetDiscovery() || len(fake.crossSubnetCIDRsList()) != 0 {
+		t.Fatalf("unsaved draft leaked into service: %+v", fake.crossSubnetCIDRsList())
+	}
+}
+
 func TestMainViewShowsVersion(t *testing.T) {
 	a, _, _ := newViewApp(t)
 	a.SetVersion("v0.1.6")
