@@ -2,7 +2,7 @@
   "name": "MiClip",
   "slug": "miclip",
   "identifier": "dev.xtccc.miclip",
-  "version": "0.1.9",
+  "version": "0.2.0",
   "copyright": "© 2026 xtccc",
   "license": "MIT",
   "out": "build",
