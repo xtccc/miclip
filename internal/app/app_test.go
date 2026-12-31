@@ -317,6 +317,59 @@ func TestMainViewShowsVersion(t *testing.T) {
 	}
 }
 
+func TestMainViewAutoStartToggle(t *testing.T) {
+	fake := &fakeService{logged: true}
+	a := NewApp(fake)
+	a.MarkStarted()
+	enabled := false
+	a.ReadAutoStart = func() bool { return enabled }
+	a.WriteAutoStart = func(v bool) error { enabled = v; return nil }
+	a.Refresh()
+	tt := ui.NewTester(a.MainView, 720, 560)
+
+	if !tt.HasText("开机自启：关") {
+		t.Fatalf("auto-start toggle missing or not off, texts %q", tt.Texts())
+	}
+	if err := tt.Click("开机自启：关"); err != nil {
+		t.Fatal(err)
+	}
+	if !enabled || !a.autoStart.Peek() {
+		t.Fatal("auto-start not enabled")
+	}
+	if !tt.HasText("开机自启：开") || !tt.HasText("已开启开机自启动") {
+		t.Fatalf("enabled state or toast missing, texts %q", tt.Texts())
+	}
+	if err := tt.Click("开机自启：开"); err != nil {
+		t.Fatal(err)
+	}
+	if enabled || a.autoStart.Peek() {
+		t.Fatal("auto-start still enabled")
+	}
+	if !tt.HasText("开机自启：关") || !tt.HasText("已关闭开机自启动") {
+		t.Fatalf("disabled state or toast missing, texts %q", tt.Texts())
+	}
+}
+
+func TestMainViewAutoStartFailureKeepsState(t *testing.T) {
+	fake := &fakeService{logged: true}
+	a := NewApp(fake)
+	a.MarkStarted()
+	a.ReadAutoStart = func() bool { return false }
+	a.WriteAutoStart = func(bool) error { return errors.New("denied") }
+	a.Refresh()
+	tt := ui.NewTester(a.MainView, 720, 560)
+
+	if err := tt.Click("开机自启：关"); err != nil {
+		t.Fatal(err)
+	}
+	if a.autoStart.Peek() {
+		t.Fatal("auto-start shown enabled after write failure")
+	}
+	if !tt.HasText("开机自启：关") || !tt.HasText("设置开机自启动失败") {
+		t.Fatalf("failure toast or unchanged state missing, texts %q", tt.Texts())
+	}
+}
+
 func TestMainViewShowsLastError(t *testing.T) {
 	fake := &fakeService{logged: true, status: lyraStatusWithError("同步不可用：无法连接手机")}
 	a := NewApp(fake)

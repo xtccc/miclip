@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"log"
 	"strings"
 	"time"
 
@@ -32,6 +33,7 @@ type App struct {
 	deviceNames   *ui.Signal[string]
 	devices       *ui.Signal[[]lyra.Device]
 	devicesOpen   *ui.Signal[bool]
+	autoStart     *ui.Signal[bool]
 	now           *ui.Signal[time.Time]
 
 	confirmClear *ui.Signal[bool]
@@ -70,6 +72,11 @@ type App struct {
 	OnPauseChanged func(paused bool)
 	// OnSendFiles opens the file picker and sends selected files to the phone.
 	OnSendFiles func()
+	// ReadAutoStart and WriteAutoStart read and change whether the OS starts
+	// MiClip at login. They are wired to MyGo's login item support in main;
+	// nil means the feature is unavailable.
+	ReadAutoStart  func() bool
+	WriteAutoStart func(bool) error
 	// OnNotify shows a desktop notification (main thread).
 	OnNotify func(title, body string)
 	// OnQuit quits the app from Cmd/Ctrl+Q.
@@ -98,6 +105,7 @@ func NewApp(ctrl Service) *App {
 		deviceNames:   ui.NewSignal(""),
 		devices:       ui.NewSignalFunc[[]lyra.Device](nil, nil),
 		devicesOpen:   ui.NewSignal(false),
+		autoStart:     ui.NewSignal(false),
 		now:           ui.NewSignal(time.Now()),
 		confirmClear:  ui.NewSignal(false),
 		loginStatus:   ui.NewSignal("正在获取登录二维码…"),
@@ -171,6 +179,11 @@ func (a *App) Refresh() {
 		a.scrollToNewestAfterLayout()
 	}
 	a.paused.Set(a.ctrl.Paused())
+	if a.ReadAutoStart != nil {
+		a.autoStart.Set(a.ReadAutoStart())
+	} else {
+		a.autoStart.Set(false)
+	}
 	a.crossSubnet.Set(a.ctrl.CrossSubnetDiscovery())
 	savedCIDRs := a.ctrl.CrossSubnetCIDRs()
 	a.crossNetSaved.Set(savedCIDRs)
@@ -354,6 +367,33 @@ func (a *App) SubmitCrossSubnetCIDRs() {
 	} else {
 		a.crossNetNote.Set("网段已保存")
 		a.toast("已保存探测网段")
+	}
+}
+
+// autoStartLabel is the footer toggle's text showing the login item state.
+func (a *App) autoStartLabel() string {
+	if a.autoStart.Get() {
+		return "开机自启：开"
+	}
+	return "开机自启：关"
+}
+
+// ToggleAutoStart enables or disables starting MiClip when the user logs in.
+func (a *App) ToggleAutoStart() {
+	if a.WriteAutoStart == nil {
+		return
+	}
+	want := !a.autoStart.Peek()
+	if err := a.WriteAutoStart(want); err != nil {
+		log.Printf("MiClip: set auto-start: %v", err)
+		a.toast("设置开机自启动失败")
+		return
+	}
+	a.autoStart.Set(want)
+	if want {
+		a.toast("已开启开机自启动")
+	} else {
+		a.toast("已关闭开机自启动")
 	}
 }
 

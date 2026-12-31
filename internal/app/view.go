@@ -270,6 +270,8 @@ func (a *App) mainFooter() {
 			ui.Text("·").Style(footerTextStyle)
 			ui.Text("v" + v).Style(footerTextStyle).Tooltip("MiClip 版本")
 		}
+		ui.Button(a.autoStartLabel).Style(compactButton).Tooltip("登录系统后自动启动 MiClip").
+			OnClick(a.ToggleAutoStart)
 		ui.Spacer()
 		ui.Show(func() bool { return a.lastError.Get() != "" }, func() {
 			ui.Text(a.lastError).Style(errorTextStyle).Tooltip(a.lastError)

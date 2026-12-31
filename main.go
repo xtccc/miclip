@@ -146,6 +146,8 @@ func (d *desktop) ready() {
 	d.app = app.NewApp(d.ctrl)
 	d.app.SetVersion(buildVersion())
 	d.app.SetContext(ctx)
+	d.app.ReadAutoStart = mygo.App.OpenAtLogin
+	d.app.WriteAutoStart = mygo.App.SetOpenAtLogin
 
 	d.main = mygo.NewWindow(mygo.WindowOptions{
 		Title:     "MiClip",
@@ -154,7 +156,10 @@ func (d *desktop) ready() {
 		MinWidth:  560,
 		MinHeight: 420,
 		StateKey:  "main",
-		Content:   ui.View(d.app.MainView),
+		// Started by the login item: stay in the tray instead of popping up
+		// the history window on every sign-in.
+		Hidden:  mygo.App.WasOpenedAtLogin(),
+		Content: ui.View(d.app.MainView),
 	})
 	d.app.Bind(d.main.Update)
 	d.app.Focused = d.main.IsFocused
