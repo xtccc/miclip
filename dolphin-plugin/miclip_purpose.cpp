@@ -17,6 +17,7 @@
 #include <QJsonObject>
 #include <QProcess>
 #include <QStandardPaths>
+#include <QTimer>
 #include <QUrl>
 
 class MiclipJob : public Purpose::Job
@@ -29,6 +30,18 @@ public:
     }
 
     void start() override
+    {
+        // Purpose::JobController::startJob() connects to KJob::result before
+        // calling start(), but only switches its state to Running afterwards.
+        // Completing synchronously here makes the controller end up in
+        // Running with a finished/deleted job, and its elapsed-time timer
+        // then dereferences the dangling job. Defer the work so completion
+        // happens after start() has returned.
+        QTimer::singleShot(0, this, &MiclipJob::send);
+    }
+
+private:
+    void send()
     {
         QStringList files;
         const QJsonArray urls = data().value(QStringLiteral("urls")).toArray();
