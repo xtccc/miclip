@@ -29,12 +29,13 @@ const (
 	sessionQueue      = 32
 )
 
-// Keepalive and health thresholds mirror the reference mi-clip client:
-// probe after 15s idle, report stale after 30s, disconnect after 45s.
+// Keepalive and health thresholds: probe after 5s idle, report stale after
+// 15s, disconnect after 25s. This stays well above one lost UDP packet while
+// surfacing phone Wi-Fi disconnects much faster than the original 15/30/45s.
 var (
-	sessionProbeAfter   = 15 * time.Second
-	sessionStaleAfter   = 30 * time.Second
-	sessionTimeoutAfter = 45 * time.Second
+	sessionProbeAfter   = 5 * time.Second
+	sessionStaleAfter   = 15 * time.Second
+	sessionTimeoutAfter = 25 * time.Second
 )
 
 type phoneHealth int

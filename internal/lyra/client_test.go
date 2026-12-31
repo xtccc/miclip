@@ -101,8 +101,8 @@ func TestIsDeviceOnline(t *testing.T) {
 	if deviceOnlineTTL < 120*time.Second || deviceOnlineTTL > 180*time.Second {
 		t.Fatalf("deviceOnlineTTL = %s, want within 120s..180s", deviceOnlineTTL)
 	}
-	if sessionProbeAfter != 15*time.Second || sessionStaleAfter != 30*time.Second || sessionTimeoutAfter != 45*time.Second {
-		t.Fatalf("keepalive thresholds = %s/%s/%s, want 15s/30s/45s",
+	if sessionProbeAfter != 5*time.Second || sessionStaleAfter != 15*time.Second || sessionTimeoutAfter != 25*time.Second {
+		t.Fatalf("keepalive thresholds = %s/%s/%s, want 5s/15s/25s",
 			sessionProbeAfter, sessionStaleAfter, sessionTimeoutAfter)
 	}
 }
