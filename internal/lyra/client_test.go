@@ -101,8 +101,80 @@ func TestIsDeviceOnline(t *testing.T) {
 	if deviceOnlineTTL < 120*time.Second || deviceOnlineTTL > 180*time.Second {
 		t.Fatalf("deviceOnlineTTL = %s, want within 120s..180s", deviceOnlineTTL)
 	}
-	if sessionIdle < 120*time.Second {
-		t.Fatalf("sessionIdle = %s, want >= 120s", sessionIdle)
+	if sessionProbeAfter != 15*time.Second || sessionStaleAfter != 30*time.Second || sessionTimeoutAfter != 45*time.Second {
+		t.Fatalf("keepalive thresholds = %s/%s/%s, want 15s/30s/45s",
+			sessionProbeAfter, sessionStaleAfter, sessionTimeoutAfter)
+	}
+}
+
+func TestPhoneHealthThresholds(t *testing.T) {
+	if !phoneProbeDue(sessionProbeAfter, sessionProbeAfter) {
+		t.Fatal("probe should be due when idle and probe intervals elapsed")
+	}
+	if phoneProbeDue(sessionProbeAfter-time.Millisecond, sessionProbeAfter) {
+		t.Fatal("probe fired before idle threshold")
+	}
+	if phoneProbeDue(sessionStaleAfter, sessionProbeAfter-time.Millisecond) {
+		t.Fatal("probe was not rate limited by last probe time")
+	}
+	if got := phoneHealthAt(sessionStaleAfter - time.Millisecond); got != phoneHealthy {
+		t.Fatalf("health before stale threshold = %v, want healthy", got)
+	}
+	if got := phoneHealthAt(sessionStaleAfter); got != phoneStale {
+		t.Fatalf("health at stale threshold = %v, want stale", got)
+	}
+	if got := phoneHealthAt(sessionTimeoutAfter); got != phoneTimedOut {
+		t.Fatalf("health at timeout threshold = %v, want timed out", got)
+	}
+}
+
+func TestSetDeviceHealthTransitionsAndLogsOnce(t *testing.T) {
+	logs := &logRecorder{}
+	client := New(Options{Logf: logs.logf})
+	client.devices["AAAA"] = &deviceState{id: "AAAA", connected: true, online: true, health: DeviceHealthHealthy}
+
+	client.setDeviceHealth("AAAA", DeviceHealthStale)
+	if got := client.devices["AAAA"].health; got != DeviceHealthStale {
+		t.Fatalf("health = %q, want stale", got)
+	}
+	client.setDeviceHealth("AAAA", DeviceHealthStale)
+	if logs.count("connection stale") != 1 {
+		t.Fatalf("stale log count = %d, want 1", logs.count("connection stale"))
+	}
+	client.setDeviceHealth("AAAA", DeviceHealthHealthy)
+	client.setDeviceHealth("AAAA", DeviceHealthHealthy)
+	if got := client.devices["AAAA"].health; got != DeviceHealthHealthy {
+		t.Fatalf("health = %q, want healthy", got)
+	}
+	if logs.count("connection healthy") != 1 {
+		t.Fatalf("healthy log count = %d, want 1", logs.count("connection healthy"))
+	}
+}
+
+func TestSessionKeepaliveProbesThenMarksStaleAndTimesOut(t *testing.T) {
+	oldProbe, oldStale, oldTimeout, oldDebug := sessionProbeAfter, sessionStaleAfter, sessionTimeoutAfter, debugLogging
+	sessionProbeAfter, sessionStaleAfter, sessionTimeoutAfter, debugLogging = 250*time.Millisecond, 600*time.Millisecond, 900*time.Millisecond, true
+	t.Cleanup(func() {
+		sessionProbeAfter, sessionStaleAfter, sessionTimeoutAfter, debugLogging = oldProbe, oldStale, oldTimeout, oldDebug
+	})
+
+	phone := newFakePhone(t, fakePhoneNoClipboard)
+	logs := &syncLogRecorder{}
+	_, done, _ := startSessionWithFakePhone(t, phone, logs)
+	waitForLog(t, logs, "session 01020304 authenticated", 5*time.Second, phone)
+	waitForLog(t, logs, "keepalive probe sent", 5*time.Second, phone)
+	waitForLog(t, logs, "connection stale", 5*time.Second, phone)
+
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "connection timed out after") {
+			t.Fatalf("connectAndServe error = %v, want keepalive timeout", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("session did not time out after silent phone\nlogs:\n%s", logs.String())
+	}
+	if got := strings.Count(logs.String(), "connection stale"); got != 1 {
+		t.Fatalf("stale log count = %d, want 1\nlogs:\n%s", got, logs.String())
 	}
 }
 

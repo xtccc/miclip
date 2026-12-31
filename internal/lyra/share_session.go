@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // Session/Client integration for native Mi Share transfers. One share task
@@ -22,6 +23,9 @@ type shareHandler interface {
 	localID() uint8
 	deliver(frame shareMainFrame)
 	stop()
+	// activity reports the latest main- or data-channel progress so long
+	// transfers keep the main session alive.
+	activity() time.Time
 }
 
 func (s *session) allocLocal() uint8 {

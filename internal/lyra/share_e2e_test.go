@@ -356,7 +356,7 @@ func (s *phoneInboundSender) handleMain(frame shareMainFrame) error {
 		}
 		return nil
 	case 0x29:
-		if len(frame.body) < 2 || frame.body[0] != s.clientLocal {
+		if len(frame.body) < 2 || frame.body[0] != s.phone.phoneLocal {
 			return nil
 		}
 		clear, err := decodeShareControlPayload(frame.body, s.sessionKey)

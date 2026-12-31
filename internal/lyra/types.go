@@ -57,6 +57,16 @@ func SaveCredentials(path string, c *Credentials) error {
 	return os.WriteFile(path, data, 0o600)
 }
 
+// DeviceHealth reports whether an authenticated device session is
+// exchanging traffic. A stale session is still connected at the transport
+// level but has not produced any packet within the stale threshold.
+type DeviceHealth string
+
+const (
+	DeviceHealthHealthy DeviceHealth = "healthy"
+	DeviceHealthStale   DeviceHealth = "stale"
+)
+
 // Device is one phone or tablet discovered on the LAN.
 type Device struct {
 	ID        string
@@ -64,6 +74,7 @@ type Device struct {
 	Model     string
 	Address   string
 	Connected bool
+	Health    DeviceHealth
 	// Online is true while the device has an authenticated, connected
 	// session, or while mDNS announcements or session packets were seen
 	// within the online TTL. A disconnected device stays online until that

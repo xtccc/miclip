@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/xtccc/miclip/internal/lyra"
 	"github.com/xtccc/miclip/internal/store"
 )
 
@@ -367,6 +368,19 @@ func TestMainViewAutoStartFailureKeepsState(t *testing.T) {
 	}
 	if !tt.HasText("开机自启：关") || !tt.HasText("设置开机自启动失败") {
 		t.Fatalf("failure toast or unchanged state missing, texts %q", tt.Texts())
+	}
+}
+
+func TestMainViewShowsStaleConnection(t *testing.T) {
+	fake := &fakeService{logged: true, status: lyra.Status{Devices: []lyra.Device{
+		{ID: "device-1", Name: "Redmi K80", Connected: true, Health: lyra.DeviceHealthStale},
+	}}}
+	a := NewApp(fake)
+	a.MarkStarted()
+	a.Refresh()
+	tt := ui.NewTester(a.MainView, 720, 560)
+	if !tt.HasText("连接异常") {
+		t.Errorf("stale status missing, texts %q", tt.Texts())
 	}
 }
 

@@ -300,6 +300,7 @@ func (c *Client) scanCrossSubnet(ctx context.Context, cidrs []string) {
 	if len(targets) == 0 {
 		return
 	}
+	c.debugf("lyra: cross-subnet scan cidrs=%v targets=%d", cidrs, len(targets))
 	jobs := make(chan net.IP)
 	results := make(chan discoveredDevice, len(targets))
 	var wg sync.WaitGroup
@@ -341,6 +342,7 @@ func (c *Client) scanCrossSubnet(ctx context.Context, cidrs []string) {
 			byID[device.ID] = device
 		}
 	}
+	c.debugf("lyra: cross-subnet scan found %d device(s)", len(byID))
 	for _, device := range byID {
 		if ctx.Err() != nil {
 			return

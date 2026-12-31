@@ -16,7 +16,6 @@ import (
 
 const (
 	handshakeTimeout = 20 * time.Second
-	sessionIdle      = 120 * time.Second
 	// A disconnected device is marked offline when neither mDNS announcements
 	// nor session packets have been seen for this long. A device with an
 	// authenticated, connected session stays online regardless of this TTL:
@@ -29,6 +28,36 @@ const (
 	reconnectMax      = 30 * time.Second
 	sessionQueue      = 32
 )
+
+// Keepalive and health thresholds mirror the reference mi-clip client:
+// probe after 15s idle, report stale after 30s, disconnect after 45s.
+var (
+	sessionProbeAfter   = 15 * time.Second
+	sessionStaleAfter   = 30 * time.Second
+	sessionTimeoutAfter = 45 * time.Second
+)
+
+type phoneHealth int
+
+const (
+	phoneHealthy phoneHealth = iota
+	phoneStale
+	phoneTimedOut
+)
+
+func phoneProbeDue(idle, sinceProbe time.Duration) bool {
+	return idle >= sessionProbeAfter && sinceProbe >= sessionProbeAfter
+}
+
+func phoneHealthAt(idle time.Duration) phoneHealth {
+	if idle >= sessionTimeoutAfter {
+		return phoneTimedOut
+	}
+	if idle >= sessionStaleAfter {
+		return phoneStale
+	}
+	return phoneHealthy
+}
 
 // Client is the sync engine. Run discovers phones and keeps sessions alive
 // until ctx is canceled. SendText is safe to call from any goroutine.
@@ -78,6 +107,7 @@ type deviceState struct {
 	deviceType uint8
 	connected  bool
 	online     bool
+	health     DeviceHealth
 	lastSeen   time.Time
 	session    *session
 	cancel     context.CancelFunc
@@ -277,6 +307,7 @@ func (c *Client) Devices() []Device {
 			Address:   state.address,
 			Connected: state.connected,
 			Online:    state.online,
+			Health:    state.health,
 		})
 	}
 	c.mu.Unlock()
@@ -299,12 +330,36 @@ func (c *Client) emitStatus() {
 			Address:   state.address,
 			Connected: state.connected,
 			Online:    state.online,
+			Health:    state.health,
 		})
 	}
 	lastErr := c.lastErr
 	c.mu.Unlock()
 	sort.Slice(devices, func(i, j int) bool { return devices[i].ID < devices[j].ID })
 	callback(Status{Devices: devices, LastError: lastErr})
+}
+
+// setDeviceHealth records the authenticated session's health and notifies
+// listeners only on real transitions.
+func (c *Client) setDeviceHealth(id string, health DeviceHealth) {
+	c.mu.Lock()
+	state := c.devices[id]
+	if state == nil || !state.connected || state.health == health {
+		c.mu.Unlock()
+		return
+	}
+	previous := state.health
+	state.health = health
+	c.mu.Unlock()
+	switch health {
+	case DeviceHealthStale:
+		c.logf("lyra: device %s connection stale after %s without packets", id, sessionStaleAfter)
+	case DeviceHealthHealthy:
+		if previous == DeviceHealthStale {
+			c.logf("lyra: device %s connection healthy", id)
+		}
+	}
+	c.emitStatus()
 }
 
 func (c *Client) updateSessionState(s *session, connected bool, err error) {
@@ -318,15 +373,19 @@ func (c *Client) updateSessionState(s *session, connected bool, err error) {
 	state.connected = connected
 	if connected {
 		state.lastSeen = time.Now()
+		state.health = DeviceHealthHealthy
 		if !state.online {
 			state.online = true
 			onlineLog = fmt.Sprintf("lyra: device %s online via session", s.id)
 		}
 		c.lastErr = ""
-	} else if err != nil {
-		// Keep the UI online flag until deviceOnlineTTL expires since
-		// lastSeen; a reconnect often succeeds well before that.
-		c.lastErr = err.Error()
+	} else {
+		state.health = ""
+		if err != nil {
+			// Keep the UI online flag until deviceOnlineTTL expires since
+			// lastSeen; a reconnect often succeeds well before that.
+			c.lastErr = err.Error()
+		}
 	}
 	c.mu.Unlock()
 	if onlineLog != "" {
@@ -580,6 +639,9 @@ func (s *session) setTarget(device discoveredDevice) {
 	conn := s.conn
 	s.mu.Unlock()
 
+	if changed {
+		s.client.debugf("lyra: session %s target updated to %s port=%d ips=%v (existing conn=%v)", s.id, target.host, target.port, target.ips, conn != nil)
+	}
 	if changed && conn != nil {
 		_ = conn.Close()
 	}
@@ -738,6 +800,7 @@ func (s *session) connectAndServe(ctx context.Context) error {
 		return err
 	}
 	s.setConn(conn)
+	s.client.debugf("lyra: session %s socket local=%v remote=%v", s.id, conn.LocalAddr(), conn.RemoteAddr())
 	defer func() {
 		s.clearConn(conn)
 		_ = conn.Close()
@@ -747,7 +810,13 @@ func (s *session) connectAndServe(ctx context.Context) error {
 	defer cancelAttempt()
 	defer s.stopFetch()
 	defer s.stopInboundFileService()
-	defer s.stopShare()
+	defer func() {
+		if share := s.shareSnapshot(); share != nil {
+			s.client.logf("lyra: session %s closing with active share task; aborting it", s.id)
+		}
+		s.stopShare()
+		s.client.debugf("lyra: session %s connection cleanup done", s.id)
+	}()
 
 	transport := newTransport(conn)
 	handshake, err := newHandshake(s.creds)
@@ -771,6 +840,7 @@ func (s *session) connectAndServe(ctx context.Context) error {
 	s.discardQueue()
 	deadline := time.Now().Add(handshakeTimeout)
 	lastReceived := time.Now()
+	lastProbe := time.Now()
 	connected := false
 
 	for {
@@ -809,18 +879,67 @@ func (s *session) connectAndServe(ctx context.Context) error {
 			}
 		}
 
+		if connected {
+			// Native file transfers run their own TCP/UDP channels; their
+			// progress also keeps the main session alive, matching the
+			// reference client's share-activity tracking.
+			if share := s.shareSnapshot(); share != nil {
+				if at := share.activity(); !at.IsZero() && at.After(lastReceived) {
+					lastReceived = at
+				}
+			}
+		}
 		now := time.Now()
-		if !connected && now.After(deadline) {
+		if !connected && !now.Before(deadline) {
 			return errors.New("lyra: phone authentication timed out")
 		}
-		if connected && now.Sub(lastReceived) > sessionIdle {
-			return errors.New("lyra: phone connection timed out")
+		if connected {
+			idle := now.Sub(lastReceived)
+			switch phoneHealthAt(idle) {
+			case phoneTimedOut:
+				s.client.setDeviceHealth(s.id, DeviceHealthStale)
+				return fmt.Errorf("lyra: phone connection timed out after %s without packets", sessionTimeoutAfter)
+			case phoneStale:
+				s.client.setDeviceHealth(s.id, DeviceHealthStale)
+			default:
+				s.client.setDeviceHealth(s.id, DeviceHealthHealthy)
+			}
+			if handshake.networkReady && phoneProbeDue(idle, now.Sub(lastProbe)) {
+				probe, err := handshake.networkingProbe()
+				if err != nil {
+					return err
+				}
+				if err := transport.send(probe); err != nil {
+					return err
+				}
+				lastProbe = now
+				s.client.debugf("lyra: keepalive probe sent to %s after %s idle", s.id, idle)
+			}
 		}
 		poll := transportPoll
 		if connected && s.hasActiveFetch() {
 			poll = richFetchPoll
 		}
 		waitUntil := now.Add(poll)
+		if connected {
+			for _, next := range []time.Time{
+				lastReceived.Add(sessionStaleAfter),
+				lastReceived.Add(sessionTimeoutAfter),
+			} {
+				if next.After(now) && next.Before(waitUntil) {
+					waitUntil = next
+				}
+			}
+			if handshake.networkReady {
+				probeAt := lastReceived.Add(sessionProbeAfter)
+				if at := lastProbe.Add(sessionProbeAfter); at.After(probeAt) {
+					probeAt = at
+				}
+				if probeAt.After(now) && probeAt.Before(waitUntil) {
+					waitUntil = probeAt
+				}
+			}
+		}
 		if !connected && deadline.Before(waitUntil) {
 			waitUntil = deadline
 		}

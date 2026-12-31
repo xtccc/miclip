@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -87,6 +88,7 @@ type outgoingShareTask struct {
 	// goroutine-local state
 	started        time.Time
 	lastActivity   time.Time
+	activityNano   atomic.Int64
 	phase          string
 	peerID         uint8
 	accepted       bool
@@ -157,6 +159,19 @@ func newOutgoingShareTask(client *Client, sess *session, sessionKey []byte, cred
 
 func (t *outgoingShareTask) fullID() uint32 { return t.full }
 func (t *outgoingShareTask) localID() uint8 { return t.local }
+
+func (t *outgoingShareTask) markActivity(now time.Time) {
+	t.lastActivity = now
+	t.activityNano.Store(now.UnixNano())
+}
+
+func (t *outgoingShareTask) activity() time.Time {
+	ns := t.activityNano.Load()
+	if ns == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
+}
 
 func (t *outgoingShareTask) deliver(frame shareMainFrame) {
 	select {
@@ -245,7 +260,7 @@ func (t *outgoingShareTask) transferred() uint64 {
 
 func (t *outgoingShareTask) execute() error {
 	t.started = time.Now()
-	t.lastActivity = t.started
+	t.markActivity(t.started)
 	inner, err := encodeShareSyncReply(t.sessionKey, t.creds, t.uid, sharePhoneService)
 	if err != nil {
 		return err
@@ -327,6 +342,12 @@ func (t *outgoingShareTask) handleMain(frame shareMainFrame) error {
 			}
 			incoming, err := decodeShareSyncIncoming(raw, t.sessionKey, t.peerCert, t.local)
 			if err != nil {
+				sample := raw
+				if len(sample) > 512 {
+					sample = sample[:512]
+				}
+				t.client.logf("lyra: share: bad sync reply from %s (local=%d full=%08x logical=%d body=%d): %v; frame=%x",
+					t.session.id, t.local, t.full, len(raw), len(frame.body), err, sample)
 				return fmt.Errorf("lyra: share handshake failed: %w", err)
 			}
 			if incoming == nil {
@@ -350,7 +371,7 @@ func (t *outgoingShareTask) handleMain(frame shareMainFrame) error {
 			if err := t.session.sendAux(t.ctx, reply); err != nil {
 				return err
 			}
-			t.lastActivity = time.Now()
+			t.markActivity(time.Now())
 			t.phase = shareSenderPhServiceResponse
 			t.client.logf("lyra: share: phone service proof verified for %s; requested logical channel", t.session.id)
 			return nil
@@ -397,7 +418,7 @@ func (t *outgoingShareTask) handleMain(frame shareMainFrame) error {
 			if err := t.session.sendAux(t.ctx, portFrame); err != nil {
 				return err
 			}
-			t.lastActivity = time.Now()
+			t.markActivity(time.Now())
 			t.phase = shareSenderPhPortResponse
 			t.client.logf("lyra: share: channel accepted by %s; requesting transfer port", t.session.id)
 		case logicalKindClose:
@@ -471,7 +492,7 @@ func (t *outgoingShareTask) connectEventChannel(serverID uint32, port uint16) er
 		return err
 	}
 	go t.readUDP(conn)
-	t.lastActivity = time.Now()
+	t.markActivity(time.Now())
 	t.phase = shareSenderPhTransfer
 	t.client.logf("lyra: share: phone accepted secure port; event channel opened for %s (sdk=%d port=%d)",
 		t.session.id, serverID, port)
@@ -542,7 +563,7 @@ func (t *outgoingShareTask) handleKCPMessage(message []byte) error {
 	if err != nil {
 		return errors.New("lyra: share event authentication failed")
 	}
-	t.lastActivity = time.Now()
+	t.markActivity(time.Now())
 	outer, err := tlvFrame(plaintext)
 	if err != nil || outer.kind != 0x100 || outer.tag != 1 {
 		return errors.New("lyra: unsupported share event")
@@ -626,7 +647,7 @@ func (t *outgoingShareTask) handleSocketOffer(value []byte) error {
 		return err
 	}
 	t.announced = true
-	t.lastActivity = time.Now()
+	t.markActivity(time.Now())
 	t.client.logf("lyra: share: manifest sent to %s; waiting for phone acceptance", t.session.id)
 	t.emit(ShareEvent{
 		Phase:     ShareWaiting,
@@ -695,7 +716,7 @@ func (t *outgoingShareTask) handleControlMessage(message []byte) error {
 			return err
 		}
 		t.accepted = true
-		t.lastActivity = time.Now()
+		t.markActivity(time.Now())
 		t.client.logf("lyra: share: manifest accepted by %s; announcing %d stream(s)", t.session.id, len(t.files))
 		if err := t.announceStreams(); err != nil {
 			return err
@@ -745,7 +766,7 @@ func (t *outgoingShareTask) handleStreamRequest(value []byte) error {
 			return errors.New("lyra: duplicate share stream request")
 		}
 		stream.requested = true
-		t.lastActivity = time.Now()
+		t.markActivity(time.Now())
 		t.client.logf("lyra: share: phone requested stream %d (%s)", id, t.files[stream.index].name)
 		return nil
 	}
@@ -821,7 +842,7 @@ func (t *outgoingShareTask) maybeFinish() error {
 		return err
 	}
 	t.finishSent = true
-	t.lastActivity = time.Now()
+	t.markActivity(time.Now())
 	t.client.logf("lyra: share: all files saved by %s; waiting for final confirmation", t.session.id)
 	return t.pumpKCP()
 }
@@ -914,7 +935,7 @@ func (t *outgoingShareTask) pumpTCP() error {
 		if written > 0 {
 			t.pendingOffset += written
 			now := time.Now()
-			t.lastActivity = now
+			t.markActivity(now)
 			if t.pendingOffset == len(t.pending) {
 				t.pending = nil
 				t.pendingOffset = 0

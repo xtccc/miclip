@@ -27,6 +27,7 @@ type App struct {
 	crossNetSaved *ui.Signal[string]
 	crossNetNote  *ui.Signal[string]
 	online        *ui.Signal[int]
+	stale         *ui.Signal[int]
 	loggedIn      *ui.Signal[bool]
 	starting      *ui.Signal[bool]
 	lastError     *ui.Signal[string]
@@ -99,6 +100,7 @@ func NewApp(ctrl Service) *App {
 		crossNetSaved: ui.NewSignal(""),
 		crossNetNote:  ui.NewSignal(""),
 		online:        ui.NewSignal(0),
+		stale:         ui.NewSignal(0),
 		loggedIn:      ui.NewSignal(false),
 		starting:      ui.NewSignal(true),
 		lastError:     ui.NewSignal(""),
@@ -193,16 +195,21 @@ func (a *App) Refresh() {
 	a.loggedIn.Set(a.ctrl.LoggedIn())
 	st := a.ctrl.Status()
 	online := 0
+	stale := 0
 	names := make([]string, 0, len(st.Devices))
 	for _, d := range st.Devices {
 		if d.Connected {
 			online++
+			if d.Health == lyra.DeviceHealthStale {
+				stale++
+			}
 			if d.Name != "" {
 				names = append(names, d.Name)
 			}
 		}
 	}
 	a.online.Set(online)
+	a.stale.Set(stale)
 	a.deviceNames.Set(strings.Join(names, "、"))
 	a.devices.Set(append([]lyra.Device(nil), st.Devices...))
 	a.lastError.Set(st.LastError)

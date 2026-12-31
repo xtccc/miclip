@@ -166,7 +166,7 @@ func decodeShareSyncIncoming(logical []byte, sessionKey []byte, peerCert *x509.C
 	}
 	encrypted, err := shareUniqueBytesIn(syncFields, 6)
 	if err != nil || len(encrypted) < 28 || len(encrypted) > 2048 {
-		return nil, errors.New("lyra: invalid file-channel credential size")
+		return nil, fmt.Errorf("lyra: invalid file-channel credential size (err=%v len=%d syncFields=%d)", err, len(encrypted), len(syncFields))
 	}
 	clear, err := aesGCMOpen(sessionKey, encrypted)
 	if err != nil {

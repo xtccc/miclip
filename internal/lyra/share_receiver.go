@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -62,10 +63,11 @@ type inboundShareTask struct {
 	receiveDir string
 	generation uint64
 
-	in     chan shareMainFrame
-	ctx    context.Context
-	cancel context.CancelFunc
-	done   chan struct{}
+	in           chan shareMainFrame
+	ctx          context.Context
+	cancel       context.CancelFunc
+	done         chan struct{}
+	activityNano atomic.Int64
 
 	binding  *shareFilePortBinding
 	phase    string
@@ -112,7 +114,23 @@ func newInboundShareTask(s *session, h *handshake, local uint8, incoming *fileIn
 func (t *inboundShareTask) fullID() uint32 { return t.full }
 func (t *inboundShareTask) localID() uint8 { return t.local }
 
+func (t *inboundShareTask) markActivity(now time.Time) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	t.activityNano.Store(now.UnixNano())
+}
+
+func (t *inboundShareTask) activity() time.Time {
+	ns := t.activityNano.Load()
+	if ns == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
+}
+
 func (t *inboundShareTask) deliver(frame shareMainFrame) {
+	t.markActivity(time.Now())
 	select {
 	case t.in <- frame:
 	default:
@@ -171,6 +189,7 @@ func (t *inboundShareTask) run() {
 }
 
 func (t *inboundShareTask) execute() error {
+	t.markActivity(time.Now())
 	t.client.debugf("lyra: share[in]: start session=%s local=%d full=%08x peerID=%d service=%q receiveDir=%q localIP=%v peerIP=%v timeouts(phase=%s idle=%s)",
 		t.session.id, t.local, t.full, t.peerID, t.service, t.receiveDir, t.session.localIP(), t.session.peerIP(), shareInboundPhaseTimeout, shareReceiverIdleTimeout)
 	inner, err := encodeShareSyncReply(t.sessionKey, t.creds, t.uid, t.service)
@@ -235,6 +254,7 @@ func (t *inboundShareTask) finishEngine(res receiverResult) error {
 
 func (t *inboundShareTask) handleMain(frame shareMainFrame) error {
 	now := time.Now()
+	t.markActivity(now)
 	t.client.debugf("lyra: share[in]: main frame kind=0x%02x body=%d phase=%s", frame.kind, len(frame.body), t.phase)
 	switch frame.kind {
 	case 0x11:
@@ -302,7 +322,7 @@ func (t *inboundShareTask) handleMain(frame shareMainFrame) error {
 					t.client.debugf("lyra: share[in]: phone closed channel after completion; phase=%s", t.phase)
 					return nil
 				}
-				t.client.logf("lyra: share[in]: phone closed channel before completion; phase=%s engineProgress=%d", t.phase, engine.progressValue())
+				t.client.logf("lyra: share[in]: phone closed channel before completion; phase=%s engineProgress=%d local=%v peer=%v", t.phase, engine.progressValue(), t.session.localIP(), t.session.peerIP())
 				return errors.New("lyra: phone closed the share channel before all files were saved")
 			}
 			t.client.debugf("lyra: share[in]: phone closed channel without engine; phase=%s", t.phase)
@@ -358,7 +378,13 @@ func (t *inboundShareTask) handleMain(frame shareMainFrame) error {
 			engine.stop()
 			return err
 		}
-		payload := append([]byte{t.local, 0}, response...)
+		// 0x29 data control frames are addressed to the peer's logical
+		// channel id, matching the outgoing share path and the reference
+		// mi-clip implementation. Using t.local here only works while both
+		// sides happen to allocate the same id; after a reconnect the local
+		// counter continues while the phone restarts at 2, so the phone
+		// silently ignores the port response.
+		payload := append([]byte{t.peerID, 0}, response...)
 		reply, err := encodeFrame(0x29, payload)
 		if err != nil {
 			engine.stop()
@@ -374,7 +400,7 @@ func (t *inboundShareTask) handleMain(frame shareMainFrame) error {
 		t.mu.Unlock()
 		t.phase = shareInboundPhReceive
 		t.deadline = time.Time{}
-		t.client.logf("lyra: share: port response sent for %s (tcp=%d); waiting for phone data", t.session.id, engine.port)
+		t.client.logf("lyra: share: port response sent for %s (local=%v tcp=%d udp=%d); waiting for phone data", t.session.id, t.session.localIP(), engine.port, engine.port)
 		go engine.serve()
 	}
 	return nil
@@ -555,7 +581,7 @@ func (e *shareReceiverEngine) debugf(format string, args ...any) {
 
 func (e *shareReceiverEngine) serve() {
 	started := time.Now()
-	e.debugf("lyra: share[in]: engine serve started tcp=%d udp=%d receiveDir=%q", e.port, e.port, e.receiveDir)
+	e.logf("lyra: share[in]: engine listening local=%s peer=%v tcp=%d udp=%d receiveDir=%q", e.tcpListener.Addr(), e.peerIP, e.port, e.port, e.receiveDir)
 	res := receiverResult{}
 	runErr := e.runLoop(started)
 	e.debugf("lyra: share[in]: engine serve stopped err=%v saved=%d/%d progress=%d", runErr, len(e.saved), len(e.expected), e.progressValue())
@@ -607,9 +633,16 @@ func (e *shareReceiverEngine) runLoop(started time.Time) error {
 			}
 			e.tcpConn = conn
 			e.lastActivity = time.Now()
+			if e.owner != nil {
+				e.owner.markActivity(e.lastActivity)
+			}
 			e.logf("lyra: share: phone TCP data socket connected (%s)", conn.RemoteAddr())
 			go e.readTCP(conn)
 		case chunk := <-e.tcpIn:
+			e.lastActivity = time.Now()
+			if e.owner != nil {
+				e.owner.markActivity(e.lastActivity)
+			}
 			e.debugf("lyra: share[in]: TCP read %d bytes (pending=%d)", len(chunk), len(e.tcpBuf))
 			e.tcpBuf = append(e.tcpBuf, chunk...)
 			if err := e.processTCP(); err != nil {
@@ -651,7 +684,7 @@ func (e *shareReceiverEngine) readUDP() {
 		if e.peerIP != nil && (source.IP == nil || !source.IP.Equal(e.peerIP)) {
 			if rejected < 3 {
 				rejected++
-				e.debugf("lyra: share[in]: UDP datagram from unexpected %s (want %v)", source, e.peerIP)
+				e.logf("lyra: share[in]: UDP datagram from unexpected %s (want %v)", source, e.peerIP)
 			}
 			continue
 		}
@@ -686,10 +719,10 @@ func (e *shareReceiverEngine) acceptTCP() {
 			}
 			return
 		}
-		e.debugf("lyra: share[in]: TCP connection from %s", conn.RemoteAddr())
+		e.logf("lyra: share[in]: TCP connection from %s (local=%s)", conn.RemoteAddr(), conn.LocalAddr())
 		remote, ok := conn.RemoteAddr().(*net.TCPAddr)
 		if !ok || (e.peerIP != nil && (remote.IP == nil || !remote.IP.Equal(e.peerIP))) || delivered {
-			e.debugf("lyra: share[in]: TCP connection rejected ok=%v remote=%v peerIP=%v delivered=%v", ok, remote, e.peerIP, delivered)
+			e.logf("lyra: share[in]: TCP connection rejected ok=%v remote=%v peerIP=%v delivered=%v", ok, remote, e.peerIP, delivered)
 			_ = conn.Close()
 			continue
 		}
@@ -747,6 +780,9 @@ func (e *shareReceiverEngine) handleDatagram(datagram shareDatagram) error {
 		e.logf("lyra: share: reliable UDP peer connected for %s (%s)", e.targetID, datagram.addr)
 	}
 	e.lastActivity = now
+	if e.owner != nil {
+		e.owner.markActivity(now)
+	}
 	e.kcp.input(datagram.data)
 	return e.pumpKCP()
 }

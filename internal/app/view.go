@@ -332,6 +332,8 @@ func (a *App) statusText() string {
 		return "已暂停同步"
 	case !a.loggedIn.Get():
 		return "未登录"
+	case a.online.Get() > 0 && a.stale.Get() > 0:
+		return "连接异常"
 	case a.online.Get() > 0:
 		return fmt.Sprintf("已连接 %d 台", a.online.Get())
 	case a.lastError.Get() != "":
@@ -349,6 +351,8 @@ func (a *App) statusColor() s.Color {
 		return s.Palette.Warning
 	case !a.loggedIn.Get():
 		return s.Palette.TextMuted
+	case a.online.Get() > 0 && a.stale.Get() > 0:
+		return s.Palette.Warning
 	case a.online.Get() > 0:
 		return s.Palette.Success
 	case a.lastError.Get() != "":
@@ -360,6 +364,9 @@ func (a *App) statusColor() s.Color {
 
 func (a *App) statusTooltip() string {
 	if names := a.deviceNames.Get(); names != "" {
+		if a.stale.Get() > 0 {
+			return "设备连接异常，正在等待保活响应：" + names
+		}
 		return "已连接：" + names
 	}
 	if a.paused.Get() {
@@ -396,6 +403,9 @@ func (a *App) deviceRow(d lyra.Device) {
 	color := s.Palette.TextMuted
 	label := "离线"
 	switch {
+	case d.Connected && d.Health == lyra.DeviceHealthStale:
+		color = s.Palette.Warning
+		label = "连接异常"
 	case d.Connected:
 		color = s.Palette.Success
 		label = "已连接"
